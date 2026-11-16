@@ -32,20 +32,13 @@ public:
     FemModle& operator=(const FemModle&) = delete;
     ~FemModle() = default;
 
-    
-
 private:
     // 模型对象所有权
+
     std::string name_;
-  
     std::vector<Node*> nodes_;
-
     std::vector<Part*> parts_;            // 每个元素指向一个 Part（拥有其单元）
-
-
     std::map<std::string, std::unique_ptr<Material>> materials_;
-
-
     std::vector<Assembly* >assemblys_;
     std::vector<Step*> steps_;
 

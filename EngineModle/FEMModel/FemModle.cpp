@@ -16,6 +16,8 @@
 
 namespace DGFEM {
 
+	FemModle::FemModle() = default;
 
+	FemModle::FemModle(std::string filename) : name_(std::move(filename)) {}
 
 } // namespace DGFEM
