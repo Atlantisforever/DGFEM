@@ -3,6 +3,10 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <memory>
+
+#include "../Boundary/BoundaryCondition.h"
+#include "../Boundary/Load.h"
 
 namespace DGFEM {
 
@@ -12,6 +16,10 @@ public:
     enum class Type { Static, ExplicitDynamic, Unknown };
 
     Step(std::string name, Type type) : name_(std::move(name)), type_(type) {}
+    Step(const Step&) = delete;
+    Step& operator=(const Step&) = delete;
+    Step(Step&&) noexcept = default;
+    Step& operator=(Step&&) noexcept = default;
 
     const std::string& name() const { return name_; }
     Type type() const { return type_; }
@@ -34,6 +42,21 @@ public:
     std::string outputMode() const { return outputMode_; }   // FIELD / HISTORY
     void setOutputMode(std::string mode) { outputMode_ = std::move(mode); }
 
+    BoundaryCondition& addBoundaryCondition(std::unique_ptr<BoundaryCondition> bc) {
+        BoundaryCondition& ref = *bc;
+        boundaryConditions_.push_back(std::move(bc));
+        return ref;
+    }
+    Load& addLoad(std::unique_ptr<Load> load) {
+        Load& ref = *load;
+        loads_.push_back(std::move(load));
+        return ref;
+    }
+    const std::vector<std::unique_ptr<BoundaryCondition>>& boundaryConditions() const {
+        return boundaryConditions_;
+    }
+    const std::vector<std::unique_ptr<Load>>& loads() const { return loads_; }
+
 private:
     std::string name_;
     Type type_ = Type::Unknown;
@@ -43,6 +66,8 @@ private:
     std::vector<std::string> elemOutVars_;
     int outputFrequency_ = 0;      // 0 = 未指定
     std::string outputMode_ = "FIELD";
+    std::vector<std::unique_ptr<BoundaryCondition>> boundaryConditions_;
+    std::vector<std::unique_ptr<Load>> loads_;
 };
 
 } // namespace DGFEM

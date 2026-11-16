@@ -29,43 +29,8 @@ public:
     Q4(const Q4&) = delete;
     Q4& operator=(const Q4&) = delete;
 
-    Category category() const override { return Category::Solid; }
-    int dimension() const override { return kDim; }
-
-    // 分配 SoA 数组 -> 连续生成 4 个积分点对象 -> 绑定视图 -> 登记指针
-    void initializeIntegrationPoints(const Material& mat) override;
-
-    // ---- 形函数与自然坐标导数 ----
-    static std::array<double, kNumNodes> shape(double xi, double eta);
-    static std::array<std::array<double, kDim>, kNumNodes> dShape(double xi, double eta);
-
-    // ---- 2x2 高斯积分点与权重 ----
-    static const std::array<std::array<double, kDim>, kNumGauss>& gaussPoints();
-    static const std::array<double, kNumGauss>& gaussWeights();
-
-    // ---- 几何映射 ----
-    // coords 布局 [3*a + c]：a 为局部节点号，c = x/y/z（z 可缺省）
-    struct Jacobian {
-        std::array<std::array<double, kDim>, kDim> J{};
-        double det = 0.0;
-    };
-    static Jacobian jacobian(double xi, double eta, const double* coords);
-
-    // 应变-位移矩阵（3 x 2*kNumNodes，平面应力 Voigt 记号）
-    static std::array<std::array<double, 2 * kNumNodes>, 3> bMatrix(
-        double xi, double eta, const double* coords);
-
-    // ---- 单元几何量 ----
-    double area(const double* coords) const;
-    double characteristicLength(const double* coords) const override;
-    void   lumpedMass(double density, double thickness,
-                      const double* coords, double* out) const override;
-
 private:
-    std::array<std::vector<double>, MaterialPointState::kNumStrainComps> strain_;
-    std::array<std::vector<double>, MaterialPointState::kNumStressComps> stress_;
-    std::vector<double> history_;
-    std::vector<MaterialPointState> states_;   // 积分点对象本体，连续存放
+
 };
 
 } // namespace DGFEM

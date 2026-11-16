@@ -23,7 +23,7 @@ add_executable(DGFEM
     Core/Reader_KeyFile.cpp
     Materials/MaterialType/ElasticMaterial.cpp
     Materials/IntegrationPointState/MaterialPointState.cpp
-    Element/Solid/2D/Q4.cpp
+    
     Boundary/BoundaryCondition.cpp
     Boundary/Load.cpp
     Output/OutputManager.cpp
@@ -57,7 +57,7 @@ add_executable(DGFEM_layout_check
     Core/Reader_KeyFile.cpp
     Materials/MaterialType/ElasticMaterial.cpp
     Materials/IntegrationPointState/MaterialPointState.cpp
-    Element/Solid/2D/Q4.cpp
+    
     Boundary/BoundaryCondition.cpp
     Boundary/Load.cpp
     Output/OutputManager.cpp

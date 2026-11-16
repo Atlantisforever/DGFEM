@@ -10,6 +10,7 @@ namespace DGFEM {
 class FemModle;
 class Node;
 class Element;
+class Section;
 
 // Part：有限元模型的组成部分（对应 Abaqus 的 *PART）
 // "有限元模型有多个 Part，每个 Part 有多个单元" —— 单元的所有权在这里。
@@ -43,7 +44,10 @@ public:
     // ---- 节点：由单元引用去重得到（FemModle::buildTopology 调用 bindNodes）----
     const std::vector<Node*>& nodes() const { return nodes_; }
     int numNodes() const { return static_cast<int>(nodes_.size()); }
-    void bindNodes();          // 重建 nodes_，并回填仍无所属的 Node::part()
+    void bindNodes();
+    void addNode(Node* node);
+    void addSection(const Section* section);
+    const std::vector<const Section*>& sections() const { return sections_; }
 
     Node*    findNode(int nodeId) const;
     Element* findElement(int elemId) const;
@@ -59,7 +63,8 @@ private:
 
     std::vector<std::unique_ptr<Element>> elementStore_;   // 拥有
     std::vector<Element*>                 elements_;       // 指针 Vector（视图）
-    std::vector<Node*>                    nodes_;          // 由单元节点去重得到
+    std::vector<Node*>                    nodes_;
+    std::vector<const Section*>           sections_;
 
     std::vector<std::string> nodeSetNames_;
     std::vector<std::string> elementSetNames_;

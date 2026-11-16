@@ -3,6 +3,7 @@
 #include "Element.h"
 #include "../EngineModle/FEMModel/FemModle.h"
 #include "Node.h"
+#include "Section.h"
 
 #include <algorithm>
 
@@ -11,6 +12,20 @@ namespace DGFEM {
 Part::Part(std::string name) : name_(std::move(name)) {}
 
 Part::~Part() = default;
+
+void Part::addNode(Node* node) {
+    if (!node) return;
+    if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end()) {
+        nodes_.push_back(node);
+        if (!node->part()) node->setPart(this);
+    }
+}
+
+void Part::addSection(const Section* section) {
+    if (!section) return;
+    if (std::find(sections_.begin(), sections_.end(), section) == sections_.end())
+        sections_.push_back(section);
+}
 
 Element& Part::addElement(std::unique_ptr<Element> elem) {
     Element& ref = *elem;
@@ -26,9 +41,7 @@ void Part::bindNodes() {
     for (const Element* e : elements_) {
         for (Node* n : e->nodes()) {
             if (!n) continue;
-            if (std::find(nodes_.begin(), nodes_.end(), n) == nodes_.end())
-                nodes_.push_back(n);
-            if (!n->part()) n->setPart(this);   // 共享节点归属于先遇到它的 Part
+            addNode(n);
         }
     }
 }
