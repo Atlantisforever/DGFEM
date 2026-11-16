@@ -1,0 +1,51 @@
+#pragma once
+
+#include <string>
+#include <utility>
+
+namespace DGFEM {
+
+// 载荷基类：集中力、分布力、体力等从此派生
+class Load {
+public:
+    explicit Load(std::string target) : target_(std::move(target)) {}
+    virtual ~Load() = default;
+
+    const std::string& target() const { return target_; }
+    virtual std::string kind() const = 0;
+
+private:
+    std::string target_;   // 节点号 / 集合名 / 单元号
+};
+
+// 集中力：*CLOAD  target, dof, magnitude
+class ConcentratedLoad : public Load {
+public:
+    ConcentratedLoad(std::string target, int dof, double magnitude)
+        : Load(std::move(target)), dof_(dof), magnitude_(magnitude) {}
+
+    std::string kind() const override { return "CLOAD"; }
+    int dof() const { return dof_; }
+    double magnitude() const { return magnitude_; }
+
+private:
+    int dof_ = 1;
+    double magnitude_ = 0.0;
+};
+
+// 分布载荷：*DLOAD  elsetOrElem, label(如 P/P1), magnitude
+class DistributedLoad : public Load {
+public:
+    DistributedLoad(std::string target, std::string label, double magnitude)
+        : Load(std::move(target)), label_(std::move(label)), magnitude_(magnitude) {}
+
+    std::string kind() const override { return "DLOAD"; }
+    const std::string& label() const { return label_; }
+    double magnitude() const { return magnitude_; }
+
+private:
+    std::string label_;
+    double magnitude_ = 0.0;
+};
+
+} // namespace DGFEM

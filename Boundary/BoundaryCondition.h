@@ -1,0 +1,44 @@
+#pragma once
+
+#include <string>
+#include <utility>
+
+namespace DGFEM {
+
+// 边界条件基类（参考 Abaqus：位移边界、速度边界、力边界等从此派生）
+class BoundaryCondition {
+public:
+    BoundaryCondition(std::string target, int firstDof, int lastDof, double value)
+        : target_(std::move(target)), firstDof_(firstDof), lastDof_(lastDof), value_(value) {}
+    virtual ~BoundaryCondition() = default;
+
+    // 目标可以是节点号字符串或集合名（解析阶段再判定）
+    const std::string& target() const { return target_; }
+    int firstDof() const { return firstDof_; }
+    int lastDof()  const { return lastDof_; }
+    double value() const { return value_; }
+
+    virtual std::string kind() const = 0;
+
+private:
+    std::string target_;
+    int firstDof_ = 1;
+    int lastDof_  = 1;
+    double value_ = 0.0;
+};
+
+// 位移边界条件：*BOUNDARY, TYPE=DISPLACEMENT（默认类型）
+class DisplacementBC : public BoundaryCondition {
+public:
+    using BoundaryCondition::BoundaryCondition;
+    std::string kind() const override { return "DISPLACEMENT"; }
+};
+
+// 速度边界条件：*BOUNDARY, TYPE=VELOCITY（显式分析常用）
+class VelocityBC : public BoundaryCondition {
+public:
+    using BoundaryCondition::BoundaryCondition;
+    std::string kind() const override { return "VELOCITY"; }
+};
+
+} // namespace DGFEM

@@ -1,0 +1,64 @@
+** ----------------------------------------------------------------
+** DGFEM 阶段二验证算例：二维平面应力板（局部载荷 -> 应力集中）
+** 4 x 2 Q4 网格, 覆盖阶段二全部优先关键字
+** ----------------------------------------------------------------
+*HEADING
+DGFEM stage-2 verification: plane stress plate with Q4 mesh
+*NODE
+1, 0.0, 0.0
+2, 0.5, 0.0
+3, 1.0, 0.0
+4, 1.5, 0.0
+5, 2.0, 0.0
+6, 0.0, 0.5
+7, 0.5, 0.5
+8, 1.0, 0.5
+9, 1.5, 0.5
+10, 2.0, 0.5
+11, 0.0, 1.0
+12, 0.5, 1.0
+13, 1.0, 1.0
+14, 1.5, 1.0
+15, 2.0, 1.0
+*NSET, NSET=LEFT
+1, 6, 11
+*NSET, NSET=RIGHT
+5, 10, 15
+*NSET, NSET=LOADP
+13
+*ELEMENT, TYPE=CPS4, ELSET=PLATE
+1, 1, 2, 7, 6
+2, 2, 3, 8, 7
+3, 3, 4, 9, 8
+4, 4, 5, 10, 9
+5, 6, 7, 12, 11
+6, 7, 8, 13, 12
+7, 8, 9, 14, 13
+8, 9, 10, 15, 14
+*ELSET, ELSET=TOPROW, GENERATE
+5, 8, 1
+*MATERIAL, NAME=STEEL
+*ELASTIC
+2.1e11, 0.3
+*DENSITY
+7800.0
+*SOLID SECTION, ELSET=PLATE, MATERIAL=STEEL
+0.01
+*BOUNDARY
+LEFT, 1, 2, 0.0
+*CLOAD
+LOADP, 1, 5.0e5
+*DLOAD
+TOPROW, P, 1.0e5
+*STEP, NAME=WaveStep, NLGEOM=NO
+*DYNAMIC, EXPLICIT
+, 1.0e-3
+*OUTPUT, FIELD, FREQUENCY=10
+*NODE OUTPUT
+U, V, RF
+*ELEMENT OUTPUT
+S, E
+*END STEP
+** 下面这个关键字当前不支持，应产生警告并保留原文
+*PRETENSION SECTION, NAME=PC1, NODE=999
+SURF1, 1, 0.0
