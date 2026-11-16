@@ -11,9 +11,7 @@ std::string ExplicitSolver::name() const {
 void ExplicitSolver::solve(FemModle& model) {
     // 阶段三实现中心差分交错时间层推进
     std::cout << "[ExplicitSolver] stub: central-difference time integration "
-                 "will be implemented in stage 3. ("
-              << model.numNodes() << " nodes, "
-              << model.elements().size() << " elements)\n";
+                 "will be implemented in stage\n";
 }
 
 } // namespace DGFEM
