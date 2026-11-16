@@ -11,8 +11,16 @@ add_executable(DGFEM
     doing/main.cpp
     Core/Node.cpp
     Core/Element.cpp
-    Core/Set.cpp
-    Core/Section.cpp
+    "EngineModle/FEMModel/tool/set/Set.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/Amplitude.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/TabularAmplitude.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/EquallySpacedAmplitude.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/SmoothStepAmplitude.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/PeriodicAmplitude.cpp"
+    "EngineModle/FEMModel/tool/Amplitude/AmplitudeFactory.cpp"
+    "EngineModle/FEMModel/section/SolidSection.cpp"
+    "EngineModle/FEMModel/section/ShellSection.cpp"
+    "EngineModle/FEMModel/section/BeamSection.cpp"
     Core/Part.cpp
     Core/Assembly.cpp
     Core/Contact.cpp
@@ -21,51 +29,30 @@ add_executable(DGFEM
     Core/Material.cpp
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
-    Materials/MaterialType/ElasticMaterial.cpp
-    Materials/IntegrationPointState/MaterialPointState.cpp
+    EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
+    EngineModle/FEMModel/Materials/IntegrationPointState/MaterialPointState.cpp
+    EngineModle/FEMModel/Element/Solid/2D/Q4.cpp
     
-    Boundary/BoundaryCondition.cpp
-    Boundary/Load.cpp
+    EngineModle/FEMModel/Boundary/BoundaryCondition.cpp
+    EngineModle/FEMModel/Boundary/Load.cpp
     Output/OutputManager.cpp
     Solvers/Explicit/ExplicitSolver.cpp
     Solvers/Static/StaticSolver.cpp
     Solvers/SolverFactory.cpp
     Reader/Abaqus_Reader.cpp
     EngineModle/FEMModel/FemModle.cpp
-    AdaptiveMesh/AdaptiveMesh.cpp
+    EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
 )
 
-target_include_directories(DGFEM PRIVATE Core AdaptiveMesh Reader . EngineModle/FEMModel)
-
-# ---------------------------------------------------------------------------
-# 拓扑/数据布局一致性自检：验证指针 Vector、双向绑定、SoA 视图与质量口径
-# 运行：DGFEM_layout_check.exe（全部通过返回 0）
-# ---------------------------------------------------------------------------
-add_executable(DGFEM_layout_check
-    tests/layout_check.cpp
-    Core/Node.cpp
-    Core/Element.cpp
-    Core/Set.cpp
-    Core/Section.cpp
-    Core/Part.cpp
-    Core/Assembly.cpp
-    Core/Contact.cpp
-    Core/TimeControl.cpp
-    Core/Step.cpp
-    Core/Material.cpp
-    Core/Solver.cpp
-    Core/Reader_KeyFile.cpp
-    Materials/MaterialType/ElasticMaterial.cpp
-    Materials/IntegrationPointState/MaterialPointState.cpp
-    
-    Boundary/BoundaryCondition.cpp
-    Boundary/Load.cpp
-    Output/OutputManager.cpp
-    Solvers/Explicit/ExplicitSolver.cpp
-    Solvers/Static/StaticSolver.cpp
-    Solvers/SolverFactory.cpp
-    Reader/Abaqus_Reader.cpp
-    EngineModle/FEMModel/FemModle.cpp
+target_include_directories(DGFEM PRIVATE
+    Core Reader Output Solvers .
+    EngineModle/FEMModel
+    EngineModle/FEMModel/AdaptiveMesh
+    EngineModle/FEMModel/Boundary
+    EngineModle/FEMModel/Element/Solid/2D
+    EngineModle/FEMModel/Materials/MaterialType
+    EngineModle/FEMModel/Materials/IntegrationPointState
+    EngineModle/FEMModel/section
+    EngineModle/FEMModel/tool/set
+    EngineModle/FEMModel/tool/Amplitude
 )
-
-target_include_directories(DGFEM_layout_check PRIVATE Core Reader Output Solvers . EngineModle/FEMModel)

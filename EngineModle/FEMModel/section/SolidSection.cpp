@@ -1,4 +1,5 @@
-#include "Section.h"
+#include "SolidSection.h"
+
 #include <utility>
 
 namespace DGFEM {

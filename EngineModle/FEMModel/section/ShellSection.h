@@ -1,0 +1,75 @@
+#pragma once
+
+#include "../../Core/Section.h"
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace DGFEM {
+
+// 壳截面：*SHELL SECTION
+//
+// 关键字：
+//   ELSET              必需，壳单元集合
+//   MATERIAL / COMPOSITE  二选一：均质壳给材料名，复合壳给逐层材料
+//   OFFSET             参考面相对中面的偏置（厚度比例，默认 0）
+//   ORIENTATION        材料方向定义名
+//
+// 数据行：
+//   均质壳：thickness
+//   复合壳：thickness, integration points, material, orientation angle, ply name（逐层）
+class ShellSection : public Section {
+public:
+    // 复合壳的铺层：厚度 / 积分点数 / 材料 / 铺层角 / 铺层名
+    struct Layer {
+        double thickness = 0.0;
+        int integrationPoints = 0;
+        std::string material;
+        double angle = 0.0;
+        std::string name;
+
+        Layer() = default;
+        Layer(double t, int n, std::string mat, double ang = 0.0, std::string ply = {})
+            : thickness(t), integrationPoints(n),
+              material(std::move(mat)), angle(ang), name(std::move(ply)) {}
+    };
+
+    // 均质壳：材料 + 厚度
+    ShellSection(std::string elsetName, std::string materialName, double thickness);
+    // 复合壳：材料在每层数据行中给出
+    explicit ShellSection(std::string elsetName, bool composite);
+
+    std::string kind() const override { return "SHELL SECTION"; }
+
+    const std::string& elsetName() const { return elsetName_; }
+    const std::string& materialName() const { return materialName_; }
+    void setMaterialName(std::string name) { materialName_ = std::move(name); }
+
+    double thickness() const { return thickness_; }
+    void setThickness(double t) { thickness_ = t; }
+
+    bool composite() const { return composite_; }
+    double offset() const { return offset_; }
+    void setOffset(double o) { offset_ = o; }
+
+    const std::string& orientation() const { return orientation_; }
+    void setOrientation(std::string name) { orientation_ = std::move(name); }
+
+    const std::vector<Layer>& layers() const { return layers_; }
+    void addLayer(Layer layer);
+    void addLayer(double thickness, int integrationPoints,
+                  std::string material, double angle = 0.0, std::string name = {});
+    double totalThickness() const;   // 复合壳为各层厚度之和，均质壳即 thickness_
+
+private:
+    std::string elsetName_;
+    std::string materialName_;
+    double thickness_ = 1.0;
+    bool composite_ = false;
+    double offset_ = 0.0;
+    std::string orientation_;
+    std::vector<Layer> layers_;
+};
+
+} // namespace DGFEM

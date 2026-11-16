@@ -54,20 +54,15 @@ public:
 
     void addNodeSet(const std::string& setName);
     void addElementSet(const std::string& setName);
-    const std::vector<std::string>& nodeSetNames() const { return nodeSetNames_; }
-    const std::vector<std::string>& elementSetNames() const { return elementSetNames_; }
 
 private:
     std::string name_;
     FemModle* model_ = nullptr;          // 回程
 
-    std::vector<std::unique_ptr<Element>> elementStore_;   // 拥有
     std::vector<Element*>                 elements_;       // 指针 Vector（视图）
     std::vector<Node*>                    nodes_;
     std::vector<const Section*>           sections_;
 
-    std::vector<std::string> nodeSetNames_;
-    std::vector<std::string> elementSetNames_;
 };
 
 } // namespace DGFEM

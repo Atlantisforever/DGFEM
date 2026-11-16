@@ -3,7 +3,7 @@
 #include "../EngineModle/FEMModel/FemModle.h"
 #include "../Core/Part.h"
 #include "../Core/Section.h"
-#include "../Materials/MaterialType/ElasticMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.h"
 
 #include <fstream>
 #include <iostream>

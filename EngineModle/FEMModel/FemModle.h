@@ -2,15 +2,15 @@
 
 #include "../../Core/Node.h"
 #include "../../Core/Element.h"
-#include "../../Core/Set.h"
+#include "tool/set/Sets.h"
 #include "../../Core/Section.h"
 #include "../../Core/Part.h"
 #include "../../Core/Assembly.h"
 #include "../../Core/Step.h"
 #include "../../Core/TimeControl.h"
 #include "../../Core/Material.h"
-#include "../../Boundary/BoundaryCondition.h"
-#include "../../Boundary/Load.h"
+#include "Boundary/BoundaryCondition.h"
+#include "Boundary/Load.h"
 #include "../../Output/OutputManager.h"
 
 #include <map>
@@ -36,6 +36,7 @@ private:
     // 模型对象所有权
 
     std::string name_;
+
     std::vector<Node*> nodes_;
     std::vector<Part*> parts_;            // 每个元素指向一个 Part（拥有其单元）
     std::map<std::string, std::unique_ptr<Material>> materials_;

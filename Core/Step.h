@@ -5,8 +5,8 @@
 #include <utility>
 #include <memory>
 
-#include "../Boundary/BoundaryCondition.h"
-#include "../Boundary/Load.h"
+#include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
+#include "../EngineModle/FEMModel/Boundary/Load.h"
 
 namespace DGFEM {
 

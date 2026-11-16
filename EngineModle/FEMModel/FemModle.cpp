@@ -1,9 +1,9 @@
 #include "FemModle.h"
 
-#include "../../Boundary/BoundaryCondition.h"
-#include "../../Boundary/Load.h"
+#include "Boundary/BoundaryCondition.h"
+#include "Boundary/Load.h"
 #include "../../Core/Section.h"
-#include "../../Materials/MaterialType/ElasticMaterial.h"
+#include "Materials/MaterialType/ElasticMaterial.h"
 #include "../../Reader/Abaqus_Reader.h"
 #include "../../Solvers/Solvers.h"
 
