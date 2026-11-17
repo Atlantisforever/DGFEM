@@ -32,6 +32,9 @@ public:
 
     // 近似面积（2D/壳）：按节点多边形 shoelace 公式在最跨度平面上投影
     double approximateArea(const double* coords) const;
+
+    // NOTE: Reserved section for future data members — add related content here.
+    // (Currently empty by design: all data lives in the top-level base class Element.)
 };
 
 } // namespace DGFEM

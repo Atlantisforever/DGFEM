@@ -48,6 +48,9 @@ public:
     double characteristicLength(const double* coords) const override;
     void lumpedMass(double density, double thickness,
                     const double* coords, double* out) const override;
+
+    // NOTE: Reserved section for future data members — add related content here.
+    // (Currently empty by design: all data lives in the top-level base class Element.)
 };
 
 } // namespace DGFEM

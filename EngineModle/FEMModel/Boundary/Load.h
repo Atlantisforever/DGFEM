@@ -12,10 +12,16 @@ public:
     virtual ~Load() = default;
 
     const std::string& target() const { return target_; }
+
+    // 幅值曲线引用（*CLOAD/*DLOAD, AMPLITUDE=xxx；空 = 不使用幅值）
+    const std::string& amplitudeName() const { return amplitudeName_; }
+    void setAmplitudeName(std::string name) { amplitudeName_ = std::move(name); }
+
     virtual std::string kind() const = 0;
 
 private:
-    std::string target_;   // 节点号 / 集合名 / 单元号
+    std::string target_;          // 节点号 / 集合名 / 单元号
+    std::string amplitudeName_;   // AMPLITUDE= 引用的幅值曲线名
 };
 
 // 集中力：*CLOAD  target, dof, magnitude

@@ -1,5 +1,13 @@
 #include "Material.h"
 
+#include "MaterialPointState.h"
+
 namespace DGFEM {
-// 基类实现均在头文件内联 / 派生类中完成，此文件保留以满足 头文件+.cpp 的组织约定
+
+// 默认创建基类积分点状态；弹性/塑性等派生材料经重载返回各自的
+// 积分点状态子类（多态工厂，见 ElasticMaterial 等）
+std::unique_ptr<MaterialPointState> Material::createPointState() const {
+    return std::make_unique<MaterialPointState>();
+}
+
 } // namespace DGFEM

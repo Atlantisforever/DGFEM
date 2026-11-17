@@ -30,11 +30,12 @@ std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Mater
     for (MaterialPointState* p : integrationPoints_) delete p;
     integrationPoints_.assign(count, nullptr);
     for (size_t g = 0; g < count; ++g) {
-        MaterialPointState* s = new MaterialPointState();
+        // 状态类型由材料的多态工厂决定（弹性材料返回 ElasticMaterialPointState）
+        std::unique_ptr<MaterialPointState> s = mat.createPointState();
         s->setHistorySize(mat.historySize());
         s->setMaterial(&mat);
         s->setOwner(this, static_cast<int>(g));
-        integrationPoints_[g] = s;
+        integrationPoints_[g] = s.release();
     }
     return integrationPoints_;
 }

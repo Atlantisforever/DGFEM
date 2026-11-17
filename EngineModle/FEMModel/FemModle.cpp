@@ -102,6 +102,20 @@ void FemModle::run() {
     }
 }
 
+// ---------------- Amplitude（*AMPLITUDE 幅值曲线注册表）----------------
+Amplitude* FemModle::addAmplitude(std::unique_ptr<Amplitude> amp) {
+    if (!amp) return nullptr;
+    Amplitude* raw = amp.get();
+    amplitudeStore_.push_back(std::move(amp));
+    amplitudeByName_[raw->name()] = raw;
+    return raw;
+}
+
+Amplitude* FemModle::findAmplitude(const std::string& name) {
+    const auto it = amplitudeByName_.find(name);
+    return it != amplitudeByName_.end() ? it->second : nullptr;
+}
+
 // ---------------- 节点 ----------------
 Node* FemModle::addNode(int id, double x, double y, double z) {
     if (Node* existing = findNode(id)) {
@@ -110,17 +124,35 @@ Node* FemModle::addNode(int id, double x, double y, double z) {
     }
     nodeStore_.push_back(std::make_unique<Node>(id, x, y, z));
     Node* n = nodeStore_.back().get();
+    // 局部ID = 压缩连续编号（即节点在 nodes_ 中的序号），仅存于模型级映射，
+    // 节点对象本身只保存 局部自由度->整体自由度 映射（globalDofs_）
+    const int localId = static_cast<int>(nodes_.size());
+    // 局部自由度 -> 整体自由度 映射（组装专用）：
+    // 整体自由度 = 局部ID * kMaxDof + 局部自由度分量
+    n->assignGlobalDofs(localId * Node::kMaxDof);
     nodes_.push_back(n);
+    localToGlobalId_.push_back(id);
+    globalToLocalId_[id] = localId;
     return n;
 }
 
 Node* FemModle::findNode(int id) {
-    for (Node* n : nodes_) if (n->getId() == id) return n;
-    return nullptr;
+    const auto it = globalToLocalId_.find(id);
+    return it != globalToLocalId_.end() ? nodes_[static_cast<size_t>(it->second)] : nullptr;
 }
 const Node* FemModle::findNode(int id) const {
-    for (const Node* n : nodes_) if (n->getId() == id) return n;
-    return nullptr;
+    const auto it = globalToLocalId_.find(id);
+    return it != globalToLocalId_.end() ? nodes_[static_cast<size_t>(it->second)] : nullptr;
+}
+
+int FemModle::globalIdOf(int localId) const {
+    return (localId >= 0 && localId < static_cast<int>(localToGlobalId_.size()))
+               ? localToGlobalId_[static_cast<size_t>(localId)] : -1;
+}
+
+int FemModle::localIdOf(int globalId) const {
+    const auto it = globalToLocalId_.find(globalId);
+    return it != globalToLocalId_.end() ? it->second : -1;
 }
 
 // ---------------- 单元 ----------------
@@ -246,6 +278,10 @@ void FemModle::buildTopology() {
 
 void FemModle::finalizeElements() {
     buildTopology();
+    // 组装日志：单元-节点拓扑已绑定（指针 + 反向邻接）
+    std::cout << "[Assembly] topology bound: " << elementPtrs_.size() << " elements\n";
+
+    int nResolved = 0;
     for (Element* elem : elementPtrs_) {
         for (auto& secPtr : sections_) {
             // 泛化接口：经 Section 基类虚函数取 elset/厚度，材料以指针解析
@@ -261,10 +297,14 @@ void FemModle::finalizeElements() {
                 }
                 if (Material* mat = secPtr->material())
                     elem->initializeIntegrationPoints(*mat);
+                ++nResolved;
                 break;
             }
         }
     }
+    // 组装日志：截面/材料/积分点解析完成的单元数
+    std::cout << "[Assembly] sections resolved: " << nResolved << "/"
+              << elementPtrs_.size() << " elements\n";
 }
 
 void FemModle::assembleLumpedMass() {
@@ -289,6 +329,15 @@ void FemModle::assembleLumpedMass() {
         for (int a = 0; a < n; ++a)
             if (Node* nd = elem->node(a)) nd->addMass(massScratch_[static_cast<size_t>(a)]);
     }
+
+    // 组装日志：集中质量已装配到节点（与 summary 中 [Mass] 一致）
+    int nWithMass = 0;
+    double totalMass = 0.0;
+    for (const Node* nd : nodes_) {
+        if (nd->mass() > 0.0) { ++nWithMass; totalMass += nd->mass(); }
+    }
+    std::cout << "[Assembly] lumped mass: " << nWithMass << " nodes, total = "
+              << totalMass << "\n";
 }
 
 // ---------------- 摘要 ----------------
@@ -372,6 +421,14 @@ void FemModle::summary(std::ostream& os) const {
     for (const Part* p : parts_)
         os << "   - " << p->name() << " (" << p->nodes().size() << " nodes, "
            << p->elements().size() << " elems" << (p->model() == this ? ", owner ok" : "") << ")\n";
+    os << "[Assembly]   " << (assembly().name().empty() ? "(unnamed)" : assembly().name())
+       << ", " << assembly().instances().size() << " instance(s)\n";
+    for (const auto& [iname, ipart] : assembly().instances())
+        os << "   - " << iname << " -> part '"
+           << (ipart ? ipart->name() : std::string("?")) << "'\n";
+    os << "[Amplitudes] " << amplitudeStore_.size() << "\n";
+    for (const auto& a : amplitudeStore_)
+        os << "   - " << a->name() << " (" << a->definition() << ")\n";
     os << "[Steps]      " << steps_.size() << "\n";
     for (const Step* st : steps_) {
         os << "   - '" << st->name() << "' type=" << st->typeName();

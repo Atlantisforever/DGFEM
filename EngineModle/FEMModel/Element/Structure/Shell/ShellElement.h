@@ -29,6 +29,9 @@ public:
 
     // 从 Section 读取壳厚（非壳截面返回 1.0）
     double sectionThickness() const;
+
+    // NOTE: Reserved section for future data members — add related content here.
+    // (Currently empty by design: all data lives in the top-level base class Element.)
 };
 
 } // namespace DGFEM

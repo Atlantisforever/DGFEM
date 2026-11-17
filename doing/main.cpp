@@ -1,10 +1,58 @@
-#include <iostream>
+// ============================================================================
+// DGFEM main - program entry
+//
+// Pipeline:
+//   1. Print the startup banner
+//   2. Get the inp file path (command line or interactive prompt)
+//   3. Load the Abaqus keyword (.inp) file into a FemModle
+//   4. Print the model summary
+//   5. Write the initial mesh as a VTK file (gated by one bool switch)
+//   6. Run the finite element computation (solver stage, currently a stub)
+//
+// Exit codes:
+//   0 = success (including "VTK output disabled by switch")
+//   1 = failed to read the inp file
+//   2 = no inp file path provided
+//   3 = VTK file write failed
+//   future: non-zero codes from the solver stage once it is wired in
+// ============================================================================
 #include <filesystem>
+#include <iostream>
 #include <string>
 
 #include "../EngineModle/FEMModel/FemModle.h"
 
-int main(int argc, char** argv) {
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace {
+
+#ifdef _WIN32
+// Original console text attributes (captured at startup, restored at exit).
+WORD g_consoleAttr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;  // gray
+
+// Remember the console's current text color so it can be restored on exit.
+void captureConsoleColor() {
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
+        g_consoleAttr = info.wAttributes;
+    }
+}
+
+// Switch the console text color.
+// A safe no-op when stdout is redirected to a file (keeps captured logs clean).
+void setConsoleColor(WORD attr) {
+    SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), attr);
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Banner shown at every startup.
+// ---------------------------------------------------------------------------
+void printBanner() {
     std::cout << R"(
  ____   ____  _____ _____ __  __
 |  _ \ / ___||  ___| ____|  \/  |
@@ -14,8 +62,50 @@ int main(int argc, char** argv) {
  )";
     std::cout << std::endl;
     std::cout << "                    by TJAtlantis" << std::endl;
+}
 
+// ---------------------------------------------------------------------------
+// Run the finite element computation (solver stage).
+//
+// Placeholder for now - the solver is not wired in yet. When implemented,
+// this function must follow the same contract as every other stage:
+// return 0 on success (converged / completed) and a non-zero error code
+// on failure, so main can report the computation result through exitCode.
+// ---------------------------------------------------------------------------
+int runComputation(DGFEM::FemModle& model) {
+    (void)model;  // unused until the solver stage lands
+    std::cout << "[main] computation stage: not implemented yet - skipped\n";
+    return 0;
+}
+
+} // namespace
+
+// ============================================================================
+// main
+//
+// Single-exit style: every failing step only records an exit code, the
+// following steps are skipped, and main returns the code once at the end.
+// ============================================================================
+int main(int argc, char** argv) {
+    // Final exit code (0 = success, 1/2/3 = see file header), returned once
+    // at the single exit point below.
+    int exitCode = 0;
+
+    // Control switch for VTK output: true = write VTK file, false = skip it.
+    const bool writeVtk = true;
+
+    // ---- console color: print everything in green ----------------------------
+#ifdef _WIN32
+    captureConsoleColor();                                     // remember default
+    setConsoleColor(FOREGROUND_GREEN | FOREGROUND_INTENSITY);  // bright green
+#endif
+
+    // ---- Step 1: startup banner ---------------------------------------------
+    printBanner();
+
+    // ---- Step 2: inp file path (argv[1], else interactive prompt) ------------
     std::string inpPath;
+
     if (argc >= 2) {
         inpPath = argv[1];
     } else {
@@ -24,35 +114,51 @@ int main(int argc, char** argv) {
     }
     if (inpPath.empty()) {
         std::cerr << "No .inp file path provided.\n";
-        return 2;
+        exitCode = 2;                       // cannot continue without an inp path
     }
 
+    // ---- Step 3: load the Abaqus keyword file into the model -----------------
     DGFEM::FemModle model;
-    if (!model.loadFromInp(inpPath)) {
+    if (exitCode == 0 && !model.loadFromInp(inpPath)) {
         std::cerr << "Failed to read inp: " << inpPath << "\n";
-        return 1;
+        exitCode = 1;
     }
 
-    model.summary(std::cout);
-
-    // VTK 输出到 inp 所在目录（便于就地检验读取是否正确）
-    std::filesystem::path outDir;
-    if (argc >= 3) {
-        outDir = argv[2];
-    } else {
-        std::error_code ec;
-        auto abs = std::filesystem::absolute(inpPath, ec);
-        outDir = abs.parent_path();
-    }
-    model.output().setOutputDir(outDir.string());
-    const std::string vtkName =
-        std::filesystem::path(inpPath).stem().string() + "_initial.vtk";
-    if (model.output().writeInitialMesh(model, vtkName)) {
-        std::cout << "[main] VTK written: " << (outDir / vtkName).string() << "\n";
-    } else {
-        std::cerr << "[main] VTK write failed\n";
-        return 3;
+    // ---- Step 4: print what has been read ------------------------------------
+    if (exitCode == 0) {
+        model.summary(std::cout);
     }
 
-    return 0;
+    // ---- Step 5: VTK output, gated by the bool switch -------------------------
+    // The file goes to the inp file's directory so the read can be verified
+    // in place; name = <inp stem>_initial.vtk.
+    if (exitCode == 0 && writeVtk) {
+
+        const std::filesystem::path inp = std::filesystem::absolute(inpPath);
+        const std::string vtkName = inp.stem().string() + "_initial.vtk";
+        model.output().setOutputDir(inp.parent_path().string());
+        if (model.output().writeInitialMesh(model, vtkName)) {
+            std::cout << "[main] VTK written: "
+                      << (inp.parent_path() / vtkName).string() << "\n";
+        } else {
+            std::cerr << "[main] VTK write failed\n";
+            exitCode = 3;
+        }
+
+    }
+
+    // ---- Step 6: run the computation (solver stage, currently a stub) ---------
+    // Runs only when every earlier stage succeeded; its return value decides
+    // whether the whole job reports success.
+    if (exitCode == 0) {
+        exitCode = runComputation(model);
+    }
+
+    // ---- restore the console's default color ----------------------------------
+#ifdef _WIN32
+    setConsoleColor(g_consoleAttr);
+#endif
+
+    // ---- single exit point: every path ends here ------------------------------
+    return exitCode;
 }

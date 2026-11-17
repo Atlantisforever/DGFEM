@@ -2,7 +2,6 @@
 
 #include "../Core/Reader_KeyFile.h"
 #include "../Core/Step.h"
-#include "../EngineModle/FEMModel/tool/Amplitude/Amplitude.h"
 
 #include <map>
 #include <memory>
@@ -14,7 +13,6 @@ namespace DGFEM {
 class FemModle;
 class Part;
 class Section;
-class Amplitude;
 class KeywordRecord;
 
 // Abaqus .inp 读取器（继承链：Reader -> Reader_KeyFile -> Abaqus_Reader）
@@ -61,6 +59,10 @@ private:
     void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleAmplitude(const KeywordRecord& rec, FemModle& model);
+    void handleAssembly(const KeywordRecord& rec, FemModle& model);
+    void handleEndAssembly(const KeywordRecord& rec, FemModle& model);
+    void handleInstance(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleEndInstance(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleStep(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleStatic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -69,9 +71,6 @@ private:
     void handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
 
     Step& ensureStep(FemModle& model, Context& ctx);
-
-    // 幅值名 -> 数据点（用于把 *BOUNDARY, amplitude=xxx 关联起来）
-    std::map<std::string, std::unique_ptr<Amplitude>> amplitudes_;
 };
 
 } // namespace DGFEM

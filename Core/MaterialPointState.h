@@ -84,8 +84,10 @@ public:
     double vonMises() const;
 
 private:
-    std::array<double, kNumStrainComps> strain_{};   // 应变分量（本积分点）
-    std::array<double, kNumStressComps> stress_{};   // 应力分量（本积分点）
+    // 应变分量（本积分点）：Vector 预留 6 个分量位置（kNumStrainComps）
+    std::vector<double> strain_ = std::vector<double>(kNumStrainComps, 0.0);
+    // 应力分量（本积分点）：Vector 预留 6 个分量位置（kNumStressComps）
+    std::vector<double> stress_ = std::vector<double>(kNumStressComps, 0.0);
     std::vector<double> history_;                    // 历史变量（本积分点）
 
     Element*        element_  = nullptr;   // 回程：所属单元

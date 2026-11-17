@@ -1,31 +1,34 @@
 #include "PeriodicAmplitude.h"
 
+#include <cmath>
+
 namespace DGFEM {
 
+void PeriodicAmplitude::setFourier(int nTerms, double omega0, double t0, double a0) {
+    nTerms_ = nTerms;
+    omega0_ = omega0;
+    t0_     = t0;
+    a0_     = a0;
+}
+
+void PeriodicAmplitude::addCosSinPair(double a, double b) {
+    cosCoef_.push_back(a);
+    sinCoef_.push_back(b);
+}
+
 double PeriodicAmplitude::value(double time) const {
-    const std::size_t n = points_.size();
-    if (n == 0 || period_ <= 0.0) return 0.0;
+    if (nTerms_ <= 0) return 0.0;
 
-    // 归约到 [0, T)
-    double t = time - period_ * static_cast<double>(static_cast<long long>(time / period_));
-    if (t < 0.0) t += period_;
-
-    if (t <= points_.front().first) return points_.front().second;
-    if (t >= points_.back().first) return points_.back().second;
-
-    for (std::size_t i = 1; i < n; ++i) {
-        const double t1 = points_[i].first;
-        if (t <= t1) {
-            const double t0 = points_[i - 1].first;
-            const double a0 = points_[i - 1].second;
-            const double a1 = points_[i].second;
-            const double dt = t1 - t0;
-            if (dt <= 0.0) return a1;
-            const double s = (t - t0) / dt;
-            return a0 + s * (a1 - a0);
-        }
+    // s(t) = a0 + Σ_{i=1..N} [ a_i·cos(i·ω0·(t−t0)) + b_i·sin(i·ω0·(t−t0)) ]
+    double s = a0_;
+    const double arg0 = omega0_ * (time - t0_);
+    const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(nTerms_),
+                                                std::min(cosCoef_.size(), sinCoef_.size()));
+    for (std::size_t i = 0; i < n; ++i) {
+        const double k = static_cast<double>(i + 1);
+        s += cosCoef_[i] * std::cos(k * arg0) + sinCoef_[i] * std::sin(k * arg0);
     }
-    return points_.back().second;
+    return s;
 }
 
 } // namespace DGFEM

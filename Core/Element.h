@@ -115,6 +115,7 @@ protected:
 
     int dimension_ = 0;                               // 1=杆梁, 2=平面/壳, 3=实体
     Category category_ = Category::Unknown;
+
     int vtkType_ = -1;                                // VTK legacy cell type
     int numGaussPoints_ = 0;                          // 积分点数量
     bool reducedIntegration_ = false;                 // 缩减积分标志
@@ -123,6 +124,10 @@ protected:
     Part* part_ = nullptr;                            // 回程：所属 Part
     const Section* section_ = nullptr;
     std::vector<MaterialPointState*> integrationPoints_;  // 积分点（唯一存储，拥有资源）
+
+    // NOTE: Future data members are to be added HERE in this top-level base class,
+    // kept clearly separated in the section above;
+    // derived classes must stay free of data members.
 };
 
 // 工厂：由 Abaqus 单元类型字符串（大小写不敏感）创建具体单元对象。

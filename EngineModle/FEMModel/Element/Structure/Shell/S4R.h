@@ -45,6 +45,9 @@ public:
 
     // 双线性形函数，节点序 1:(-1,-1) 2:(1,-1) 3:(1,1) 4:(-1,1)
     static std::array<double, kNumNodes> shape(double xi, double eta);
+
+    // NOTE: Reserved section for future data members — add related content here.
+    // (Currently empty by design: all data lives in the top-level base class Element.)
 };
 
 } // namespace DGFEM

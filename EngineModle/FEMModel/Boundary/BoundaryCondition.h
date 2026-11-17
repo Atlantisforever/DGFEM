@@ -18,6 +18,10 @@ public:
     int lastDof()  const { return lastDof_; }
     double value() const { return value_; }
 
+    // 幅值曲线引用（*BOUNDARY, AMPLITUDE=xxx；空 = 不使用幅值）
+    const std::string& amplitudeName() const { return amplitudeName_; }
+    void setAmplitudeName(std::string name) { amplitudeName_ = std::move(name); }
+
     virtual std::string kind() const = 0;
 
 private:
@@ -25,6 +29,7 @@ private:
     int firstDof_ = 1;
     int lastDof_  = 1;
     double value_ = 0.0;
+    std::string amplitudeName_;   // AMPLITUDE= 引用的幅值曲线名
 };
 
 // 位移边界条件：*BOUNDARY, TYPE=DISPLACEMENT（默认类型）

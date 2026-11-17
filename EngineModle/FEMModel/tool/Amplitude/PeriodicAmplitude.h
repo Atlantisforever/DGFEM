@@ -2,36 +2,47 @@
 
 #include "Amplitude.h"
 
-#include <cstddef>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace DGFEM {
 
-// DEFINITION=PERIODIC：周期 T 内给 (time, amplitude) 点对，
-// 任意时刻 t 先归约到 [0, T) 再查表（段内线性插值）。
+// DEFINITION=PERIODIC：傅里叶级数幅值曲线（Abaqus 2016 关键字手册 ch01abk10）
+//
+//   s(t) = a0 + Σ_{i=1..N} [ a_i·cos(i·ω0·(t−t0)) + b_i·sin(i·ω0·(t−t0)) ]
+//
+// 数据行（关键字手册规定，非 (time, amplitude) 点对！）：
+//   第 1 行：N（谐波项数）、ω0（圆频率 rad/time）、t0（起始时间）、a0（常数项）
+//   第 2 行起：a1, b1, a2, b2, ...（cos/sin 系数交替，共 2N 个，每行最多 8 个）
 class PeriodicAmplitude : public Amplitude {
 public:
-    PeriodicAmplitude(std::string name, double period)
-        : Amplitude(std::move(name)), period_(period) {}
+    explicit PeriodicAmplitude(std::string name) : Amplitude(std::move(name)) {}
 
     const char* definition() const override { return "PERIODIC"; }
 
-    double period() const { return period_; }
-    void setPeriod(double p) { period_ = p; }
-    void addPoint(double time, double amplitude) {
-        points_.emplace_back(time, amplitude);
-    }
-    std::size_t numPoints() const { return points_.size(); }
-    const std::vector<std::pair<double, double>>& points() const { return points_; }
+    // 第 1 行数据：傅里叶参数（N ≥ 1）
+    void setFourier(int nTerms, double omega0, double t0, double a0);
+    bool hasHeader() const { return nTerms_ > 0; }   // 首行是否已读入
+
+    // 第 2 行起：第 i 组 (cos 系数 a_i, sin 系数 b_i)，按出现顺序累加
+    void addCosSinPair(double a, double b);
+
+    int    numTerms() const { return nTerms_; }
+    double omega0()   const { return omega0_; }
+    double t0()       const { return t0_; }
+    double a0()       const { return a0_; }
+    std::size_t numPairs() const { return cosCoef_.size(); }
 
 protected:
     double value(double time) const override;
 
 private:
-    double period_ = 0.0;
-    std::vector<std::pair<double, double>> points_;
+    int    nTerms_  = 0;      // 谐波项数 N
+    double omega0_  = 0.0;    // 圆频率 ω0（rad/time）
+    double t0_      = 0.0;    // 起始时间
+    double a0_      = 0.0;    // 常数项
+    std::vector<double> cosCoef_;   // a_1 .. a_N
+    std::vector<double> sinCoef_;   // b_1 .. b_N
 };
 
 } // namespace DGFEM

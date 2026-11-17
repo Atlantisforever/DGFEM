@@ -21,8 +21,8 @@ void MaterialPointState::stressTo(double* out3) const {
 }
 
 void MaterialPointState::clear() {
-    strain_.fill(0.0);
-    stress_.fill(0.0);
+    for (double& e : strain_) e = 0.0;
+    for (double& s : stress_) s = 0.0;
     for (double& h : history_) h = 0.0;
 }
 

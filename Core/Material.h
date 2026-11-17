@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <array>
 #include <utility>
@@ -8,21 +9,32 @@ namespace DGFEM {
 
 class MaterialPointState;
 
-// 材料基类：各向同性线弹性、塑性、超弹性等从此派生
+// 材料顶层基类（继承 + 多态的根节点）：各向同性线弹性、塑性、超弹性等从此派生
+//
+// 全部数据集中在顶层基类：任何派生材料类（ElasticMaterial、未来的 PlasticMaterial…）
+// 不再持有任何数据成员，只实现行为（虚函数）。
 class Material {
 public:
     explicit Material(std::string name) : name_(std::move(name)) {}
     virtual ~Material() = default;
+
+    Material(const Material&) = delete;
+    Material& operator=(const Material&) = delete;
 
     const std::string& name() const { return name_; }
 
     double density() const { return density_; }
     void setDensity(double rho) { density_ = rho; }
 
+    // ---- 弹性参数（数据在顶层基类；派生材料类无数据成员）----
+    double young() const { return young_; }        // 弹性模量 E
+    double poisson() const { return poisson_; }    // 泊松比 nu
+    void   setElastic(double young, double poisson) { young_ = young; poisson_ = poisson; }
+
     virtual std::string kind() const = 0;
 
     // 该材料每个积分点需要的标量历史变量个数（线弹性为 0）。
-    // 单元据此一次性分配 history 数组，不再逐积分点堆分配状态对象。
+    // 积分点状态据此一次性分配 history 存储。
     virtual int historySize() const { return 0; }
 
     // 本构接口：小应变线弹性只需 stress = D : strain
@@ -30,9 +42,21 @@ public:
     virtual std::array<double, 3> computeStress(const std::array<double, 3>& strain,
                                                 MaterialPointState& state) const = 0;
 
-private:
+    // 多态工厂：创建与本材料匹配的积分点状态
+    // （默认返回基类状态；弹性/塑性等派生材料重载返回各自的积分点状态子类）
+    virtual std::unique_ptr<MaterialPointState> createPointState() const;
+
+protected:
+    // ---- 全部数据（任何派生材料类不再持有数据成员）----
     std::string name_;
-    double density_ = 0.0;
+    double density_ = 0.0;     // 质量密度（*DENSITY）
+
+    double young_ = 0.0;       // 弹性模量 E（*ELASTIC）
+    double poisson_ = 0.0;     // 泊松比 nu（*ELASTIC）
+
+    // NOTE: Future data members are to be added HERE in this top-level base class,
+    // kept clearly separated in the section above;
+    // derived classes must stay free of data members.
 };
 
 } // namespace DGFEM

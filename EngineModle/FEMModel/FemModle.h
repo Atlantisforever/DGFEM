@@ -3,6 +3,7 @@
 #include "../../Core/Node.h"
 #include "../../Core/Element.h"
 #include "tool/set/Sets.h"
+#include "tool/Amplitude/Amplitude.h"
 #include "../../Core/Section.h"
 #include "../../Core/Part.h"
 #include "../../Core/Assembly.h"
@@ -17,6 +18,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace DGFEM {
@@ -52,6 +54,16 @@ public:
     const Node* findNode(int id) const;
     const std::vector<Node*>& nodes() const { return nodes_; }
     int numNodes() const { return static_cast<int>(nodes_.size()); }
+
+    // ---------------- Amplitude（*AMPLITUDE 幅值曲线注册表）----------------
+    Amplitude* addAmplitude(std::unique_ptr<Amplitude> amp);   // 注册并建立名字索引
+    Amplitude* findAmplitude(const std::string& name);         // 未找到返回 nullptr
+    int numAmplitudes() const { return static_cast<int>(amplitudeStore_.size()); }
+
+    // 局部ID <-> 整体ID 映射（组装专用）：局部ID 为压缩连续编号（= 节点在 nodes_ 中的序号）
+    int globalIdOf(int localId) const;   // 局部ID -> 整体ID；无效返回 -1
+    int localIdOf(int globalId) const;   // 整体ID -> 局部ID；未找到返回 -1
+    const std::vector<int>& localToGlobalIds() const { return localToGlobalId_; }
 
     // ---------------- 单元 ----------------
     void registerElement(Element* elem);
@@ -111,6 +123,11 @@ private:
     // Global pointer views retained for model-level traversal.
     std::vector<Node*> nodes_;
 
+    // 局部ID <-> 整体ID 映射（组装专用）：
+    // 局部ID = 压缩连续编号（即节点在 nodes_ 中的序号），整体ID = inp 中的节点编号
+    std::vector<int> localToGlobalId_;              // 局部ID(下标) -> 整体ID
+    std::unordered_map<int, int> globalToLocalId_;  // 整体ID -> 局部ID（O(1) 查找）
+
     std::vector<std::unique_ptr<Part>> partStore_;
     std::vector<Part*> parts_;
 
@@ -123,6 +140,10 @@ private:
     std::map<std::string, std::unique_ptr<Material>> materials_;
 
     std::vector<std::unique_ptr<Section>> sections_;
+
+    // *AMPLITUDE 幅值曲线注册表（所有权在此，BC/Load 经名字引用）
+    std::vector<std::unique_ptr<Amplitude>> amplitudeStore_;
+    std::unordered_map<std::string, Amplitude*> amplitudeByName_;
 
     std::vector<std::unique_ptr<BoundaryCondition>> bcs_;
     std::vector<std::unique_ptr<Load>> loads_;

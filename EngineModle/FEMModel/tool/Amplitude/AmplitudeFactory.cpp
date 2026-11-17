@@ -4,6 +4,9 @@
 #include "EquallySpacedAmplitude.h"
 #include "SmoothStepAmplitude.h"
 #include "PeriodicAmplitude.h"
+#include "ModulatedAmplitude.h"
+#include "DecayAmplitude.h"
+#include "SolutionDependentAmplitude.h"
 
 #include <cctype>
 #include <utility>
@@ -21,7 +24,6 @@ std::unique_ptr<Amplitude> createAmplitude(const std::string& definition,
                                            std::string name,
                                            double fixedInterval,
                                            double begin,
-                                           double period,
                                            double smooth) {
     const std::string d = toUpperLocal(definition);
     if (d.empty() || d == "TABULAR")
@@ -31,8 +33,14 @@ std::unique_ptr<Amplitude> createAmplitude(const std::string& definition,
     if (d == "SMOOTH STEP")
         return std::make_unique<SmoothStepAmplitude>(std::move(name), smooth);
     if (d == "PERIODIC")
-        return std::make_unique<PeriodicAmplitude>(std::move(name), period);
-    return nullptr;
+        return std::make_unique<PeriodicAmplitude>(std::move(name));
+    if (d == "MODULATED")
+        return std::make_unique<ModulatedAmplitude>(std::move(name));
+    if (d == "DECAY")
+        return std::make_unique<DecayAmplitude>(std::move(name));
+    if (d == "SOLUTION DEPENDENT")
+        return std::make_unique<SolutionDependentAmplitude>(std::move(name));
+    return nullptr;   // BUBBLE / USER / ACTUATOR / 未知定义
 }
 
 } // namespace DGFEM
