@@ -1,35 +1,43 @@
 #pragma once
 
-#include <array>
 #include <string>
 #include <vector>
 #include <memory>
+
+#include "MaterialPointState.h"
 
 namespace DGFEM {
 class Node;
 class Part;
 class Section;
 class Material;
-class MaterialPointState;
 
-// 单元抽象基类（继承 + 多态的根节点）
+// 单元顶层基类（继承 + 多态的根节点）
 //
-// 所有具体单元（Q4 平面实体、S4R 壳、C3D8 实体、B31 梁、通用多边形……）
-// 都从本类派生，通过虚函数向外部提供统一接口：
+// 全部数据集中在顶层基类：任何层级的派生类（Q4、ShellElement、S4R、
+// GenericElement……）不再持有任何数据成员，只实现行为（虚函数）。
+//
+// 数据分组：
 //   - 拓扑：nodeIds_（来自 inp 的连接关系）/ nodes_（buildTopology 绑定的指针）
-//   - 积分点：integrationPoints_（派生类填充，见 initializeIntegrationPoints）
-//   - 几何：dimension()/category()/vtkType()/characteristicLength()/lumpedMass()
+//   - 类型描述：dimension_/category_/vtkType_/numGaussPoints_/reducedIntegration_
+//     （构造时由工厂经派生类构造函数传入，基类只读）
+//   - 积分点：integrationPoints_ —— 唯一存储，基类拥有其生命周期；
+//     allocateIntegrationPoints 统一分配，派生类只补充几何/积分信息
+//   - 关联：part_/section_（回程/弱引用）
 //
-// 设计为「抽象」：dimension/category/vtkType/initializeIntegrationPoints/
-// characteristicLength/lumpedMass 均为纯虚或需派生实现，工厂 createElementByType
-// 依据 Abaqus 单元类型字符串创建恰当的派生对象。
+// 本类拥有裸指针资源，禁止拷贝；经 Part::elementStore_（unique_ptr）持有。
 class Element {
 public:
     enum class Category { Solid, Structural, Shell, Beam, Cohesive, Unknown };
 
-    Element(int id, std::string type, const std::vector<int>& nodeIds);
-    Element(int id, std::string type, const int* nodeIds, int numNodes);
-    virtual ~Element() = default;
+    // 完整构造：类型描述一并传入（派生类不保存任何数据）
+    Element(int id, std::string type, const std::vector<int>& nodeIds,
+            int dimension, Category category, int vtkType,
+            int numGaussPoints, bool reducedIntegration = false);
+    virtual ~Element();
+
+    Element(const Element&) = delete;
+    Element& operator=(const Element&) = delete;
 
     // ---- 标识 ----
     int getId() const { return id_; }
@@ -52,8 +60,23 @@ public:
     Part* part() const { return part_; }
     void setPart(Part* p) { part_ = p; }
 
-    // ---- 积分点：指针 Vector ----
-    virtual int numIntegrationPoints() const {
+    // ---- 类型描述（数据在基类，只读）----
+    Category category() const { return category_; }
+    // 空间/结构维度：1=杆梁, 2=平面/壳, 3=实体
+    int dimension() const { return dimension_; }
+    std::string dimensionLabel() const;
+    // 该单元在 VTK legacy 格式中的 cell type 整数（见 vtkCellType.h）
+    int vtkType() const { return vtkType_; }
+    // 是否缩减积分（S4R 的 "R" = Reduced integration）；
+    // 缩减积分单元通常配合沙漏控制使用。
+    bool reducedIntegration() const { return reducedIntegration_; }
+    int  numGaussPoints() const { return numGaussPoints_; }
+    // 沙漏控制开关（缩减积分壳默认开启）
+    bool hourglassControl() const { return hourglassControl_; }
+    void setHourglassControl(bool on) { hourglassControl_ = on; }
+
+    // ---- 积分点：指针 Vector（唯一存储，基类拥有生命周期）----
+    int numIntegrationPoints() const {
         return static_cast<int>(integrationPoints_.size());
     }
     const std::vector<MaterialPointState*>& integrationPoints() const {
@@ -64,20 +87,7 @@ public:
                    ? integrationPoints_[static_cast<size_t>(g)] : nullptr;
     }
 
-    virtual Category category() const { return Category::Unknown; }
-
-    // 是否缩减积分（S4R 的 "R" = Reduced integration）。默认 false（完全积分）；
-    // 缩减积分单元由派生类覆盖，并通常配合沙漏控制使用。
-    virtual bool reducedIntegration() const { return false; }
-
-    // 空间/结构维度：1=杆梁, 2=平面/壳, 3=实体
-    virtual int dimension() const = 0;
-    std::string dimensionLabel() const;
-
-    // 该单元在 VTK legacy 格式中的 cell type 整数（见 vtkCellType.h）
-    virtual int vtkType() const = 0;
-
-    // 建立积分点及其材料状态（派生类必须填充 integrationPoints_）
+    // 建立积分点及其材料状态（派生类实现各自的积分方案）
     virtual void initializeIntegrationPoints(const Material& mat) = 0;
 
     // ---- 截面（材料、厚度等经 Section 间接持有）----
@@ -91,24 +101,34 @@ public:
                             const double* coords, double* out) const = 0;
 
 protected:
-    // 派生类登记积分点指针时统一写入 ip->element 回程
-    void setIntegrationPoints(std::vector<MaterialPointState*> pts);
+    // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成
+    // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
+    // 供派生类补充几何/积分信息（自然坐标、权重、detJ）
+    std::vector<MaterialPointState*>& allocateIntegrationPoints(const Material& mat);
 
+    // ---- 全部数据（任何派生类不再持有数据成员）----
     int id_ = 0;
     std::string type_;
 
     std::vector<int> nodeIds_;                        // 节点 ID Vector
     std::vector<Node*> nodes_;                        // 节点指针 Vector
-    std::vector<MaterialPointState*> integrationPoints_; // 积分点指针 Vector
+
+    int dimension_ = 0;                               // 1=杆梁, 2=平面/壳, 3=实体
+    Category category_ = Category::Unknown;
+    int vtkType_ = -1;                                // VTK legacy cell type
+    int numGaussPoints_ = 0;                          // 积分点数量
+    bool reducedIntegration_ = false;                 // 缩减积分标志
+    bool hourglassControl_ = true;                    // 沙漏控制开关
 
     Part* part_ = nullptr;                            // 回程：所属 Part
     const Section* section_ = nullptr;
+    std::vector<MaterialPointState*> integrationPoints_;  // 积分点（唯一存储，拥有资源）
 };
 
 // 工厂：由 Abaqus 单元类型字符串（大小写不敏感）创建具体单元对象。
 // 支持的家族：CPS/CPE(平面实体)、S(壳)、C3D(实体)、B(梁)、T(桁架)、
 //            以及通用多边形兜底。未知类型返回 nullptr。
 std::unique_ptr<Element> createElementByType(const std::string& type, int id,
-                                              const std::vector<int>& nodeIds);
+                                             const std::vector<int>& nodeIds);
 
 } // namespace DGFEM

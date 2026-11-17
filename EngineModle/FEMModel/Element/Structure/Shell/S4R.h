@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ShellElement.h"
-#include "../../../Materials/IntegrationPointState/MaterialPointState.h"
 
 #include <array>
 #include <string>
@@ -20,6 +19,8 @@ namespace DGFEM {
 //   - 中面维度 2、类别 Shell、VTK_QUAD(9)；节点坐标可为任意 3D 曲面。
 //   - 面积用 ShellElement::surfaceArea()（3D 叉积口径），质量装配更准确。
 //   - 通过 reduced 构造参数可复用本类表示 S4（全积分 2x2），体现泛化。
+//
+// 无数据成员：类型描述（维度/类别/VTK/积分点数/缩减标志）经构造函数存入顶层基类。
 class S4R : public ShellElement {
 public:
     static constexpr int kNumNodes        = 4;
@@ -29,19 +30,13 @@ public:
     S4R(int id, const std::vector<int>& nodeIds,
         std::string type = "S4R", bool reduced = true);
 
-    S4R(const S4R&) = delete;
-    S4R& operator=(const S4R&) = delete;
-
-    // ---- 多态接口 ----
-    int vtkType() const override { return 9; }   // VTK_QUAD
-    bool reducedIntegration() const override { return reduced_; }
+    // ---- 行为接口（数据均继承自顶层基类）----
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
     void lumpedMass(double density, double thickness,
                     const double* coords, double* out) const override;
 
-    // ---- S4R 专属 ----
-    int numGauss() const { return numGauss_; }
+    // ---- S4R 专属（纯行为/常量，无数据成员）----
     static std::array<double, 2> reducedGaussPoint() { return {{0.0, 0.0}}; }
     static double reducedGaussWeight() { return 4.0; }
 
@@ -50,15 +45,6 @@ public:
 
     // 双线性形函数，节点序 1:(-1,-1) 2:(1,-1) 3:(1,1) 4:(-1,1)
     static std::array<double, kNumNodes> shape(double xi, double eta);
-
-private:
-    bool reduced_;
-    int  numGauss_;
-
-    std::array<std::vector<double>, MaterialPointState::kNumStrainComps> strain_;
-    std::array<std::vector<double>, MaterialPointState::kNumStressComps> stress_;
-    std::vector<double> history_;
-    std::vector<MaterialPointState> states_;
 };
 
 } // namespace DGFEM

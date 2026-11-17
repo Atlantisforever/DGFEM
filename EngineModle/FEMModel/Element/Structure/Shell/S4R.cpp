@@ -33,8 +33,10 @@ double surfaceJacobianDet(double xi, double eta, const double* coords) {
 } // namespace
 
 S4R::S4R(int id, const std::vector<int>& nodeIds, std::string type, bool reduced)
-    : ShellElement(id, std::move(type), nodeIds),
-      reduced_(reduced), numGauss_(reduced ? kNumGaussReduced : kNumGaussFull) {
+    : ShellElement(id, std::move(type), nodeIds,
+                   /*vtkType=*/9,
+                   /*numGaussPoints=*/reduced ? kNumGaussReduced : kNumGaussFull,
+                   /*reducedIntegration=*/reduced) {
     if (nodeIds.size() != static_cast<size_t>(kNumNodes))
         throw std::invalid_argument("S4R requires exactly 4 nodes");
 }
@@ -64,18 +66,14 @@ void S4R::lumpedMass(double density, double thickness,
 }
 
 void S4R::initializeIntegrationPoints(const Material& mat) {
-    const int nh = mat.historySize();
-    const size_t ng = static_cast<size_t>(numGauss_);
-    for (auto& field : strain_) field.assign(ng, 0.0);
-    for (auto& field : stress_) field.assign(ng, 0.0);
-    history_.assign(ng * static_cast<size_t>(nh), 0.0);
-    states_.assign(ng, MaterialPointState{});
+    const int ng = numGaussPoints();
+    std::vector<MaterialPointState*>& ips = allocateIntegrationPoints(mat);
 
     // ---- 高斯方案：缩减 1 点(0,0,w=4) / 全积分 2x2(±1/√3, w=1) ----
     struct GaussSpec { double xi, eta, w; };
     GaussSpec gauss[kNumGaussFull];
     int npts = 0;
-    if (reduced_) {
+    if (reducedIntegration()) {
         gauss[npts++] = {reducedGaussPoint()[0], reducedGaussPoint()[1],
                          reducedGaussWeight()};
     } else {
@@ -98,29 +96,14 @@ void S4R::initializeIntegrationPoints(const Material& mat) {
         }
     }
 
-    std::vector<MaterialPointState*> ptrs;
-    ptrs.reserve(ng);
-    for (size_t g = 0; g < ng; ++g) {
-        double* sc[MaterialPointState::kNumStrainComps];
-        double* st[MaterialPointState::kNumStressComps];
-        for (int c = 0; c < MaterialPointState::kNumStrainComps; ++c)
-            sc[c] = &strain_[static_cast<size_t>(c)][g];
-        for (int c = 0; c < MaterialPointState::kNumStressComps; ++c)
-            st[c] = &stress_[static_cast<size_t>(c)][g];
-        double* h = nh > 0 ? &history_[g * static_cast<size_t>(nh)] : nullptr;
-
-        MaterialPointState& s = states_[g];
-        s.bind(sc, st, h, nh);
-        s.setMaterial(&mat);
-        s.setOwner(this, static_cast<int>(g));
+    for (int g = 0; g < ng; ++g) {
+        MaterialPointState& s = *ips[static_cast<size_t>(g)];
         // 几何/积分信息写入积分点状态（任务要求）
         s.setNaturalCoords(gauss[g].xi, gauss[g].eta);
         s.setWeight(gauss[g].w);
         if (geomOk)
             s.setDetJ(surfaceJacobianDet(gauss[g].xi, gauss[g].eta, coords.data()));
-        ptrs.push_back(&s);
     }
-    setIntegrationPoints(std::move(ptrs));
 }
 
 } // namespace DGFEM

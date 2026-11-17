@@ -1,7 +1,8 @@
 #include "Element.h"
 
 #include "Node.h"
-#include "../EngineModle/FEMModel/Materials/IntegrationPointState/MaterialPointState.h"
+#include "Material.h"
+#include "MaterialPointState.h"
 #include "../EngineModle/FEMModel/Element/Solid/2D/Q4.h"
 #include "../EngineModle/FEMModel/Element/Structure/Shell/S4R.h"
 #include "../EngineModle/FEMModel/Element/Generic/GenericElement.h"
@@ -13,18 +14,29 @@
 
 namespace DGFEM {
 
-Element::Element(int id, std::string type, const std::vector<int>& nodeIds)
-    : id_(id), type_(std::move(type)), nodeIds_(nodeIds) {}
+Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
+                 int dimension, Category category, int vtkType,
+                 int numGaussPoints, bool reducedIntegration)
+    : id_(id), type_(std::move(type)), nodeIds_(nodeIds),
+      dimension_(dimension), category_(category), vtkType_(vtkType),
+      numGaussPoints_(numGaussPoints), reducedIntegration_(reducedIntegration) {}
 
-Element::Element(int id, std::string type, const int* nodeIds, int numNodes)
-    : id_(id), type_(std::move(type)), nodeIds_(nodeIds, nodeIds + numNodes) {}
+Element::~Element() {
+    for (MaterialPointState* p : integrationPoints_) delete p;
+}
 
-void Element::setIntegrationPoints(std::vector<MaterialPointState*> pts) {
-    integrationPoints_ = std::move(pts);
-    for (int g = 0; g < static_cast<int>(integrationPoints_.size()); ++g) {
-        if (integrationPoints_[static_cast<size_t>(g)])
-            integrationPoints_[static_cast<size_t>(g)]->setOwner(this, g);
+std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat) {
+    const size_t count = numGaussPoints_ > 0 ? static_cast<size_t>(numGaussPoints_) : size_t{0};
+    for (MaterialPointState* p : integrationPoints_) delete p;
+    integrationPoints_.assign(count, nullptr);
+    for (size_t g = 0; g < count; ++g) {
+        MaterialPointState* s = new MaterialPointState();
+        s->setHistorySize(mat.historySize());
+        s->setMaterial(&mat);
+        s->setOwner(this, static_cast<int>(g));
+        integrationPoints_[g] = s;
     }
+    return integrationPoints_;
 }
 
 std::string Element::dimensionLabel() const {

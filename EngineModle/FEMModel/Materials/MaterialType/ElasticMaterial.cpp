@@ -1,5 +1,5 @@
 #include "ElasticMaterial.h"
-#include "../IntegrationPointState/MaterialPointState.h"
+#include "MaterialPointState.h"
 
 namespace DGFEM {
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../Reader/Reader.h"
+
 #include <map>
 #include <string>
 #include <utility>
@@ -23,13 +25,11 @@ struct KeywordRecord {
 };
 
 // 关键字文件读取基类（计划文档中的 Reader_KyeFie）
+// 继承自 Reader（读取文件抽象基类），在其接口上补充关键字文件的通用解析工具；
 // Abaqus、Ls-dyna 等格式的读取器从此派生
-class Reader_KeyFile {
+class Reader_KeyFile : public Reader {
 public:
     virtual ~Reader_KeyFile() = default;
-
-    // 读取文件并填充模型；返回是否成功
-    virtual bool read(const std::string& path, FemModle& model) = 0;
 
     // 未识别关键字的告警记录（保留原始内容，避免信息静默丢失）
     const std::vector<KeywordRecord>& unknownKeywords() const { return unknown_; }

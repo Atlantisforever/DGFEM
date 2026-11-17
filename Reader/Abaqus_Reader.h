@@ -17,7 +17,7 @@ class Section;
 class Amplitude;
 class KeywordRecord;
 
-// Abaqus .inp 读取器（继承 Reader_KeyFile 的关键字解析工具）。
+// Abaqus .inp 读取器（继承链：Reader -> Reader_KeyFile -> Abaqus_Reader）
 //
 // 泛化设计：关键字驱动的状态机 + 工厂分派，不针对单一模型写死：
 //   *HEADING *PART *END PART *NODE *ELEMENT *NSET *ELSET *GENERATE

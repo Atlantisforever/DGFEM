@@ -8,8 +8,10 @@
 
 namespace DGFEM {
 
-ShellElement::ShellElement(int id, std::string type, const std::vector<int>& nodeIds)
-    : Element(id, std::move(type), nodeIds) {}
+ShellElement::ShellElement(int id, std::string type, const std::vector<int>& nodeIds,
+                           int vtkType, int numGaussPoints, bool reducedIntegration)
+    : Element(id, std::move(type), nodeIds,
+              /*dimension=*/2, Category::Shell, vtkType, numGaussPoints, reducedIntegration) {}
 
 double ShellElement::surfaceArea(const double* coords) const {
     const int n = numNodes();

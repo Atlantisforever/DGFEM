@@ -30,7 +30,7 @@ add_executable(DGFEM
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
-    EngineModle/FEMModel/Materials/IntegrationPointState/MaterialPointState.cpp
+    Core/MaterialPointState.cpp
     EngineModle/FEMModel/Element/Solid/2D/Q4.cpp
     EngineModle/FEMModel/Element/Structure/Shell/ShellElement.cpp
     EngineModle/FEMModel/Element/Structure/Shell/S4R.cpp
@@ -43,6 +43,7 @@ add_executable(DGFEM
     Solvers/Static/StaticSolver.cpp
     Solvers/SolverFactory.cpp
     Reader/Abaqus_Reader.cpp
+    Reader/Reader.cpp
     EngineModle/FEMModel/FemModle.cpp
     EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
 )
@@ -54,7 +55,6 @@ target_include_directories(DGFEM PRIVATE
     EngineModle/FEMModel/Boundary
     EngineModle/FEMModel/Element/Solid/2D
     EngineModle/FEMModel/Materials/MaterialType
-    EngineModle/FEMModel/Materials/IntegrationPointState
     EngineModle/FEMModel/section
     EngineModle/FEMModel/tool/set
     EngineModle/FEMModel/tool/Amplitude

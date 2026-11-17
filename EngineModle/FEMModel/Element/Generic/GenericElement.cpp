@@ -12,9 +12,8 @@ namespace DGFEM {
 GenericElement::GenericElement(int id, std::string type,
                                const std::vector<int>& nodeIds,
                                int dimension, Category category, int vtkType, int numGauss)
-    : Element(id, std::move(type), nodeIds),
-      dimension_(dimension), category_(category), vtkType_(vtkType),
-      numGauss_(numGauss > 0 ? numGauss : 1) {}
+    : Element(id, std::move(type), nodeIds,
+              dimension, category, vtkType, numGauss > 0 ? numGauss : 1) {}
 
 double GenericElement::approximateArea(const double* coords) const {
     const int n = numNodes();
@@ -103,12 +102,7 @@ void GenericElement::lumpedMass(double density, double thickness,
 }
 
 void GenericElement::initializeIntegrationPoints(const Material& mat) {
-    const int nh = mat.historySize();
-    for (auto& field : strain_) field.assign(static_cast<size_t>(numGauss_), 0.0);
-    for (auto& field : stress_) field.assign(static_cast<size_t>(numGauss_), 0.0);
-    history_.assign(static_cast<size_t>(numGauss_) * static_cast<size_t>(nh), 0.0);
-
-    states_.assign(static_cast<size_t>(numGauss_), MaterialPointState{});
+    std::vector<MaterialPointState*>& ips = allocateIntegrationPoints(mat);
 
     // 节点坐标（拓扑未绑定时跳过几何量填充，保持 0）
     const int nn = numNodes();
@@ -124,21 +118,8 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
         }
     }
 
-    std::vector<MaterialPointState*> ptrs;
-    ptrs.reserve(static_cast<size_t>(numGauss_));
-    for (int g = 0; g < numGauss_; ++g) {
-        double* sc[MaterialPointState::kNumStrainComps];
-        double* st[MaterialPointState::kNumStressComps];
-        for (int c = 0; c < MaterialPointState::kNumStrainComps; ++c)
-            sc[c] = &strain_[static_cast<size_t>(c)][static_cast<size_t>(g)];
-        for (int c = 0; c < MaterialPointState::kNumStressComps; ++c)
-            st[c] = &stress_[static_cast<size_t>(c)][static_cast<size_t>(g)];
-        double* h = nh > 0 ? &history_[static_cast<size_t>(g) * static_cast<size_t>(nh)] : nullptr;
-
-        MaterialPointState& s = states_[static_cast<size_t>(g)];
-        s.bind(sc, st, h, nh);
-        s.setMaterial(&mat);
-        s.setOwner(this, g);
+    for (int g = 0; g < numGaussPoints(); ++g) {
+        MaterialPointState& s = *ips[static_cast<size_t>(g)];
         // 几何/积分信息（任务要求）：本类无等参映射，用近似度量：
         // 权重取 1，自然坐标取 0，detJ 取近似面积/体积均摊到每个积分点
         s.setWeight(1.0);
@@ -147,11 +128,9 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
             if (dimension_ == 2)      measure = approximateArea(coords.data());
             else if (dimension_ == 3) measure = std::pow(characteristicLength(coords.data()), 3);
             else                      measure = characteristicLength(coords.data());
-            s.setDetJ(measure / numGauss_);
+            s.setDetJ(measure / numGaussPoints());
         }
-        ptrs.push_back(&s);
     }
-    setIntegrationPoints(std::move(ptrs));
 }
 
 } // namespace DGFEM
