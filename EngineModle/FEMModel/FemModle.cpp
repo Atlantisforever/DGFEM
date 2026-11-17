@@ -7,7 +7,7 @@
 #include "section/ShellSection.h"
 #include "section/BeamSection.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
-#include "Element/Solid/2D/Q4.h"
+#include "Element/Solid/CPS4.h"
 #include "../../Reader/Abaqus_Reader.h"
 #include "../../Solvers/Solvers.h"
 
@@ -50,7 +50,7 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
     int eid = 1;
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i)
-            part.addElement(std::make_unique<Q4>(
+            part.addElement(std::make_unique<CPS4>(
                 eid++, std::vector<int>{nid(i, j), nid(i + 1, j),
                                         nid(i + 1, j + 1), nid(i, j + 1)}));
 
@@ -218,6 +218,18 @@ Section& FemModle::addSection(std::unique_ptr<Section> sec) {
     Section& ref = *sec;
     sections_.push_back(std::move(sec));
     return ref;
+}
+
+Orientation& FemModle::addOrientation(std::unique_ptr<Orientation> orientation) {
+    Orientation& ref = *orientation;
+    orientationByName_[ref.name()] = &ref;
+    orientations_.push_back(std::move(orientation));
+    return ref;
+}
+
+Orientation* FemModle::findOrientation(const std::string& name) {
+    auto it = orientationByName_.find(name);
+    return it == orientationByName_.end() ? nullptr : it->second;
 }
 
 // ---------------- 边界 / 载荷 ----------------

@@ -14,7 +14,7 @@ class Material;
 
 // 单元顶层基类（继承 + 多态的根节点）
 //
-// 全部数据集中在顶层基类：任何层级的派生类（Q4、ShellElement、S4R、
+// 全部数据集中在顶层基类：任何层级的派生类（CPS4、ShellElement、S4R、
 // GenericElement……）不再持有任何数据成员，只实现行为（虚函数）。
 //
 // 数据分组：

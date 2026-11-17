@@ -6,6 +6,7 @@
 #include "../Core/Section.h"
 #include "../Core/Material.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.h"
 #include "../EngineModle/FEMModel/section/SolidSection.h"
 #include "../EngineModle/FEMModel/section/ShellSection.h"
 #include "../EngineModle/FEMModel/section/BeamSection.h"
@@ -89,18 +90,22 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     if      (k == "HEADING")        handleHeading(rec, model);
     else if (k == "PART")           handlePart(rec, model, ctx);
     else if (k == "NODE")           handleNode(rec, model);
+    else if (k == "NGEN")           handleNgen(rec, model, ctx);
     else if (k == "ELEMENT")        handleElement(rec, model, ctx);
+    else if (k == "ELGEN")          handleElgen(rec, model, ctx);
     else if (k == "NSET")           handleNset(rec, model);
     else if (k == "ELSET")          handleElset(rec, model);
     else if (k == "MATERIAL")       handleMaterial(rec, model, ctx);
     else if (k == "ELASTIC")        handleElastic(rec, model, ctx);
+    else if (k == "PLASTIC")        handlePlastic(rec, model, ctx);
     else if (k == "DENSITY")        handleDensity(rec, model, ctx);
     else if (k == "SOLID SECTION")  handleSolidSection(rec, model);
     else if (k == "SHELL SECTION")  handleShellSection(rec, model);
     else if (k == "BEAM SECTION")   handleBeamSection(rec, model);
+    else if (k == "ORIENTATION")   handleOrientation(rec, model);
     else if (k == "BOUNDARY")       handleBoundary(rec, model, ctx);
     else if (k == "CLOAD")          handleCload(rec, model, ctx);
-    else if (k == "DLOAD")          handleDload(rec, model, ctx);
+    else if (k == "DLOAD" || k == "DSLOAD") handleDload(rec, model, ctx);
     else if (k == "AMPLITUDE")      handleAmplitude(rec, model);
     else if (k == "ASSEMBLY")       handleAssembly(rec, model);
     else if (k == "END ASSEMBLY")   handleEndAssembly(rec, model);
@@ -113,8 +118,29 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "NODE OUTPUT")    handleNodeOutput(rec, model, ctx);
     else if (k == "ELEMENT OUTPUT") handleElementOutput(rec, model, ctx);
     else if (k == "END PART")       ctx.currentPart = nullptr;
-    else if (k == "END STEP" || k == "PREPRINT" || k == "RESTART" ||
-             k == "NODE FILE" || k == "EL FILE" || k == "BULK VISCOSITY") {
+    else if (k == "END STEP") {
+        // Close the current Abaqus step so following model-level keywords
+        // cannot accidentally inherit its boundary/load ownership.
+        ctx.currentStepIndex = -1;
+    }
+    else if (k == "PREPRINT" || k == "RESTART" ||
+             k == "NODE FILE" || k == "EL FILE" || k == "NODE PRINT" ||
+             k == "EL PRINT" || k == "ENERGY PRINT" || k == "FREQUENCY" ||
+             k == "MODAL" || k == "STEADY STATE" || k == "STEADY" ||
+             k == "ORIENTATION" || k == "DISTRIBUTION" || k == "SURFACE" ||
+             k == "SURFACE INTERACTION" || k == "BEAM GENERAL SECTION" ||
+             k == "TRANSFORM" || k == "COUPLING" || k == "KINEMATIC" ||
+             k == "DISTRIBUTING" || k == "EQUATION" || k == "MPC" ||
+             k == "RIGID BODY" || k == "RIGID" || k == "TIE" || k == "CONTACT" ||
+             k == "SPRING" || k == "CONNECTOR" || k == "MASS" ||
+             k == "INERTIA" || k == "ROTARY INERTIA" || k == "INITIAL" ||
+             k == "TEMPERATURE" || k == "EXPANSION" || k == "BASE" ||
+             k == "PARAMETER" || k == "NFILL" || k == "NCOPY" ||
+             k == "PLASTIC" || k == "VISCOELASTIC" || k == "CREEP" ||
+             k == "CONDUCTIVITY" || k == "SPECIFIC HEAT" || k == "DAMAGE" ||
+             k == "USER" || k == "COUPLED" || k == "KINEMATIC" ||
+             k == "ENERGY" || k == "DAMAGE" ||
+             k == "BULK VISCOSITY") {
         // 已知但本阶段不产生模型对象的结构/求解参数关键字：保留但不报错
     }
     else {
@@ -147,6 +173,38 @@ void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model) {
     }
 }
 
+void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    // Generate linearly interpolated nodes from the Abaqus endpoint syntax
+    // first, last, increment. This covers the common generated-node examples
+    // while preserving the same model-level node ownership as *NODE.
+    const bool generate = rec.hasOption("GENERATE");
+    const std::string nsetName = rec.option("NSET");
+    for (const auto& line : rec.rawLines) {
+        const auto f = splitComma(line);
+        if (f.size() < 2) continue;
+        int first = 0, last = 0, increment = 1;
+        if (!parseInt(f[0], first) || !parseInt(f[1], last)) continue;
+        if (f.size() > 2) parseInt(f[2], increment);
+        if (increment == 0) continue;
+        Node* a = model.findNode(first);
+        Node* b = model.findNode(last);
+        if (!a || !b) continue;
+        const int count = (last - first) / increment;
+        if (count <= 0) continue;
+        for (int i = 1; i < count; ++i) {
+            const int id = first + i * increment;
+            const double t = static_cast<double>(i) / static_cast<double>(count);
+            model.addNode(id,
+                          a->x() + t * (b->x() - a->x()),
+                          a->y() + t * (b->y() - a->y()),
+                          a->z() + t * (b->z() - a->z()));
+            if (!nsetName.empty()) model.createNodeSet(nsetName).add(id);
+            if (ctx.currentPart) ctx.currentPart->addNode(model.findNode(id));
+        }
+    }
+    (void)generate;
+}
+
 void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string type = toUpper(rec.option("TYPE", "CPS4"));
     const std::string elsetName = rec.option("ELSET");
@@ -170,6 +228,37 @@ void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Con
     }
     std::cout << "[Abaqus_Reader] ELEMENT type=" << type
               << " created=" << created << (skipped ? " skipped=" + std::to_string(skipped) : "") << "\n";
+}
+
+void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    // Expand a seed element using Abaqus' first, number, element-increment,
+    // node-increment form. The generated elements keep the seed type and
+    // receive translated connectivity, which covers line and regular-grid
+    // example meshes without introducing solver-specific state.
+    Part& part = ctx.currentPart ? *ctx.currentPart : model.defaultPart();
+    const std::string elsetName = rec.option("ELSET");
+    for (const auto& line : rec.rawLines) {
+        const auto f = splitComma(line);
+        if (f.size() < 2) continue;
+        int first = 0, number = 0, elemIncrement = 1, nodeIncrement = 1;
+        if (!parseInt(f[0], first) || !parseInt(f[1], number) || number < 1) continue;
+        if (f.size() > 2) parseInt(f[2], elemIncrement);
+        if (f.size() > 3) parseInt(f[3], nodeIncrement);
+        Element* seed = part.findElement(first);
+        if (!seed) seed = model.findElement(first);
+        if (!seed) continue;
+        const std::vector<int> seedConn = seed->nodeIds();
+        for (int i = 1; i < number; ++i) {
+            const int id = first + i * elemIncrement;
+            std::vector<int> conn;
+            conn.reserve(seedConn.size());
+            for (int nid : seedConn) conn.push_back(nid + i * nodeIncrement);
+            auto elem = createElementByType(seed->type(), id, conn);
+            if (!elem) continue;
+            part.addElement(std::move(elem));
+            if (!elsetName.empty()) model.createElementSet(elsetName).add(id);
+        }
+    }
 }
 
 void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model) {
@@ -245,6 +334,17 @@ void Abaqus_Reader::handleElastic(const KeywordRecord& rec, FemModle& model, Con
     mat->setElastic(E, nu);
 }
 
+void Abaqus_Reader::handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentMaterial.empty() || rec.rawLines.empty()) return;
+    Material* old = model.findMaterial(ctx.currentMaterial);
+    auto plastic = std::make_unique<PlasticMaterial>(ctx.currentMaterial);
+    if (old) {
+        plastic->setDensity(old->density());
+        plastic->setElastic(old->young(), old->poisson());
+    }
+    model.addMaterial(std::move(plastic));
+}
+
 void Abaqus_Reader::handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     if (ctx.currentMaterial.empty()) return;
     Material* mat = model.findMaterial(ctx.currentMaterial);
@@ -308,6 +408,23 @@ void Abaqus_Reader::handleBeamSection(const KeywordRecord& rec, FemModle& model)
         if (!row.empty()) sec->addRow(row);
     }
     model.addSection(std::move(sec));
+}
+
+void Abaqus_Reader::handleOrientation(const KeywordRecord& rec, FemModle& model) {
+    const std::string name = rec.option("NAME", "Orientation-" +
+                                        std::to_string(model.orientations().size() + 1));
+    auto orientation = std::make_unique<Orientation>(name);
+    std::vector<std::vector<double>> rows;
+    for (const auto& line : rec.rawLines) {
+        std::vector<double> row;
+        for (const auto& token : splitComma(line)) {
+            double value = 0.0;
+            if (parseDouble(token, value)) row.push_back(value);
+        }
+        if (!row.empty()) rows.push_back(std::move(row));
+    }
+    orientation->setData(std::move(rows));
+    model.addOrientation(std::move(orientation));
 }
 
 void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -419,7 +536,12 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
     const std::string def  = toUpper(rec.option("DEFINITION", "TABULAR"));
 
     // EQUALLY SPACED：FIXED INTERVAL 必需，BEGIN 可选（默认 0）
-    double fixedInterval = 0.0, begin = 0.0;
+    double fixedInterval = 0.0, begin = 0.0, smooth = 0.25;
+    if (rec.hasOption("SMOOTH") && !parseDouble(rec.option("SMOOTH"), smooth)) {
+        std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
+                  << "': invalid SMOOTH value, using 0.25\n";
+        smooth = 0.25;
+    }
     if (def == "EQUALLY SPACED") {
         parseDouble(rec.option("FIXED INTERVAL"), fixedInterval);
         if (fixedInterval <= 0.0) {
@@ -430,7 +552,7 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
         parseDouble(rec.option("BEGIN"), begin);
     }
 
-    auto amp = createAmplitude(def, name, fixedInterval, begin);
+    auto amp = createAmplitude(def, name, fixedInterval, begin, smooth);
     if (!amp) {
         std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
                   << "': DEFINITION=" << def << " not supported - skipped\n";
@@ -575,12 +697,15 @@ void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Co
             if (parseDouble(tok, v)) vals.push_back(v);
         }
         if (vals.empty()) continue;
-        if (!translationDone && vals.size() >= 3) {
-            instance->setTranslation(vals[0], vals[1], vals[2]);
-            translationDone = true;
-        } else if (!rotationDone && vals.size() >= 7) {
+        // Abaqus permits either placement line to be omitted. Detect the
+        // seven-value rotation record before the three-value translation
+        // record so a rotation-only instance is not misread as a translation.
+        if (!rotationDone && vals.size() >= 7) {
             instance->setRotation(vals.data(), vals.data() + 3, vals[6]);
             rotationDone = true;
+        } else if (!translationDone && vals.size() >= 3) {
+            instance->setTranslation(vals[0], vals[1], vals[2]);
+            translationDone = true;
         } else {
             std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
                       << "': unexpected data line ignored\n";

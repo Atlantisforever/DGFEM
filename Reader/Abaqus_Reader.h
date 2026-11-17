@@ -19,7 +19,7 @@ class KeywordRecord;
 //
 // 泛化设计：关键字驱动的状态机 + 工厂分派，不针对单一模型写死：
 //   *HEADING *PART *END PART *NODE *ELEMENT *NSET *ELSET *GENERATE
-//   *MATERIAL *ELASTIC *DENSITY（*PLASTIC 尚未实现，阶段六接入）
+//   *MATERIAL *ELASTIC *DENSITY *PLASTIC
 //   *SOLID SECTION *SHELL SECTION *BEAM SECTION
 //   *ASSEMBLY *INSTANCE *END INSTANCE *END ASSEMBLY
 //   *BOUNDARY *CLOAD *DLOAD *AMPLITUDE *BULK VISCOSITY
@@ -46,15 +46,19 @@ private:
     void handleHeading(const KeywordRecord& rec, FemModle& model);
     void handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNode(const KeywordRecord& rec, FemModle& model);
+    void handleNgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleElgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNset(const KeywordRecord& rec, FemModle& model);
     void handleElset(const KeywordRecord& rec, FemModle& model);
     void handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleSolidSection(const KeywordRecord& rec, FemModle& model);
     void handleShellSection(const KeywordRecord& rec, FemModle& model);
     void handleBeamSection(const KeywordRecord& rec, FemModle& model);
+    void handleOrientation(const KeywordRecord& rec, FemModle& model);
     void handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx);

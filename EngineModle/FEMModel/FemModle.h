@@ -9,6 +9,7 @@
 #include "../../Core/Assembly.h"
 #include "../../Core/Step.h"
 #include "../../Core/TimeControl.h"
+#include "../../Core/Orientation.h"
 #include "../../Core/Material.h"
 #include "Boundary/BoundaryCondition.h"
 #include "Boundary/Load.h"
@@ -94,6 +95,11 @@ public:
     const std::map<std::string, std::unique_ptr<Material>>& materials() const { return materials_; }
     const std::vector<std::unique_ptr<Section>>& sections() const { return sections_; }
 
+    // ---------------- Orientation model data ----------------
+    Orientation& addOrientation(std::unique_ptr<Orientation> orientation);
+    Orientation* findOrientation(const std::string& name);
+    const std::vector<std::unique_ptr<Orientation>>& orientations() const { return orientations_; }
+
     // ---------------- 边界 / 载荷 ----------------
     BoundaryCondition& addBoundaryCondition(std::unique_ptr<BoundaryCondition> bc);
     Load& addLoad(std::unique_ptr<Load> load);
@@ -137,6 +143,8 @@ private:
     std::map<std::string, std::unique_ptr<Material>> materials_;
 
     std::vector<std::unique_ptr<Section>> sections_;
+    std::vector<std::unique_ptr<Orientation>> orientations_;
+    std::unordered_map<std::string, Orientation*> orientationByName_;
 
     // *AMPLITUDE 幅值曲线注册表（所有权在此，BC/Load 经名字引用）
     std::vector<std::unique_ptr<Amplitude>> amplitudeStore_;

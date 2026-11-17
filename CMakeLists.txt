@@ -34,11 +34,20 @@ add_executable(DGFEM
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp
     Core/MaterialPointState.cpp
-    EngineModle/FEMModel/Element/Solid/2D/Q4.cpp
+    "EngineModle/FEMModel/Element/Solid/2D/CPS4.cpp"
     EngineModle/FEMModel/Element/Structure/Shell/ShellElement.cpp
     EngineModle/FEMModel/Element/Structure/Shell/S4R.cpp
     EngineModle/FEMModel/Element/Generic/GenericElement.cpp
+    EngineModle/FEMModel/Element/Structure/Beam/BeamElement.cpp
+    "EngineModle/FEMModel/Element/SpecialElement/SpecialElement.cpp"
+    "EngineModle/FEMModel/Element/SpecialElement/CohesiveElement.cpp"
+    "EngineModle/FEMModel/Element/SpecialElement/COH3D8.cpp"
+    "EngineModle/FEMModel/Element/Solid/3D/C3D4.cpp"
+    "EngineModle/FEMModel/Element/Solid/3D/C3D10.cpp"
+    "EngineModle/FEMModel/Element/Structure/Shell/S8R.cpp"
+    "EngineModle/FEMModel/Element/Structure/Beam/B33.cpp"
 
     EngineModle/FEMModel/Boundary/BoundaryCondition.cpp
     EngineModle/FEMModel/Boundary/Load.cpp
@@ -60,7 +69,7 @@ target_include_directories(DGFEM PRIVATE
     EngineModle/FEMModel
     EngineModle/FEMModel/AdaptiveMesh
     EngineModle/FEMModel/Boundary
-    EngineModle/FEMModel/Element/Solid/2D
+    EngineModle/FEMModel/Element/Solid
     EngineModle/FEMModel/Materials/MaterialType
     EngineModle/FEMModel/section
     EngineModle/FEMModel/tool/set
