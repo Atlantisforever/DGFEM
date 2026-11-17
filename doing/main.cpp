@@ -1,13 +1,21 @@
 // ============================================================================
 // DGFEM main - program entry
 //
-// Pipeline:
+// Pipeline (phase 2: model building only, no solving):
 //   1. Print the startup banner
 //   2. Get the inp file path (command line or interactive prompt)
-//   3. Load the Abaqus keyword (.inp) file into a FemModle
-//   4. Print the model summary
-//   5. Write the initial mesh as a VTK file (gated by one bool switch)
+//   3. Load the Abaqus keyword (.inp) file into a FemModle (reader + factory)
+//   4. Print the model summary (what has been parsed and assembled)
+//   5. Write the initial mesh as a VTK file (gated by one control variable)
 //   6. Run the finite element computation (solver stage, currently a stub)
+//
+// Command line:
+//   DGFEM <file.inp> [-novtk | -vtk]
+//     -novtk  force the VTK output switch OFF (no file written)
+//     -vtk    force the VTK output switch ON (default when no flag is given)
+//   The VTK control variable (writeVtk) manages whether the VTK file is
+//   written at all (phase-2 task 1); the flags only override it on demand,
+//   e.g. batch-testing all example .inp files without producing VTK output.
 //
 // Exit codes:
 //   0 = success (including "VTK output disabled by switch")
@@ -91,9 +99,6 @@ int main(int argc, char** argv) {
     // at the single exit point below.
     int exitCode = 0;
 
-    // Control switch for VTK output: true = write VTK file, false = skip it.
-    const bool writeVtk = true;
-
     // ---- console color: print everything in green ----------------------------
 #ifdef _WIN32
     captureConsoleColor();                                     // remember default
@@ -103,12 +108,25 @@ int main(int argc, char** argv) {
     // ---- Step 1: startup banner ---------------------------------------------
     printBanner();
 
-    // ---- Step 2: inp file path (argv[1], else interactive prompt) ------------
-    std::string inpPath;
+    // ---- Step 2a: control variable for the VTK output ------------------------
+    // true  = write <inp stem>_initial.vtk next to the inp file (geometry only)
+    // false = skip all VTK output (used by the phase-2 batch tests)
+    // Command line flags -novtk / -vtk override this switch on demand (the
+    // variable itself stays the single place that decides about VTK output).
+    bool writeVtk = true;
 
-    if (argc >= 2) {
-        inpPath = argv[1];
-    } else {
+    // ---- Step 2b: inp file path (command line, else interactive prompt) ------
+    // Path arguments are taken in order; the recognized flags only flip the
+    // VTK switch above and are never treated as a file path.
+    std::string inpPath;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "-novtk" || arg == "--no-vtk")      writeVtk = false;
+        else if (arg == "-vtk" || arg == "--vtk")      writeVtk = true;
+        else if (inpPath.empty())                       inpPath = arg;
+    }
+
+    if (inpPath.empty()) {
         std::cout << "Enter the keyword file path: ";
         std::getline(std::cin, inpPath);
     }
@@ -118,6 +136,8 @@ int main(int argc, char** argv) {
     }
 
     // ---- Step 3: load the Abaqus keyword file into the model -----------------
+    // The reader (inheritance chain: Reader -> Reader_KeyFile -> Abaqus_Reader)
+    // parses the keywords and fills the FemModle through the factories.
     DGFEM::FemModle model;
     if (exitCode == 0 && !model.loadFromInp(inpPath)) {
         std::cerr << "Failed to read inp: " << inpPath << "\n";
@@ -129,14 +149,16 @@ int main(int argc, char** argv) {
         model.summary(std::cout);
     }
 
-    // ---- Step 5: VTK output, gated by the bool switch -------------------------
+    // ---- Step 5: VTK output, gated by the control variable -------------------
     // The file goes to the inp file's directory so the read can be verified
-    // in place; name = <inp stem>_initial.vtk.
+    // in place; name = <inp stem>_initial.vtk. Skipped entirely when the
+    // control variable writeVtk is false (nothing is written then).
     if (exitCode == 0 && writeVtk) {
 
         const std::filesystem::path inp = std::filesystem::absolute(inpPath);
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
         model.output().setOutputDir(inp.parent_path().string());
+        // Routed through the Output hierarchy: OutputManager -> VtkOutput.
         if (model.output().writeInitialMesh(model, vtkName)) {
             std::cout << "[main] VTK written: "
                       << (inp.parent_path() / vtkName).string() << "\n";

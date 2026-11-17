@@ -75,7 +75,6 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
     addStep(std::move(step));
 
     finalizeElements();
-    assembleLumpedMass();
 }
 
 void FemModle::run() {
@@ -187,19 +186,6 @@ Part& FemModle::defaultPart() {
     return createPart("PART-1");
 }
 
-void FemModle::elementNodeCoords(const Element& elem, double* out) const {
-    const int n = elem.numNodes();
-    for (int a = 0; a < n; ++a) {
-        const Node* nd = elem.node(a);
-        if (!nd)
-            throw std::runtime_error("FemModle: element " + std::to_string(elem.getId())
-                                     + " has no node pointer at position " + std::to_string(a));
-        out[3 * a + 0] = nd->x();
-        out[3 * a + 1] = nd->y();
-        out[3 * a + 2] = nd->z();
-    }
-}
-
 // ---------------- 集合 ----------------
 NodeSet& FemModle::createNodeSet(const std::string& name) {
     auto [it, _] = nodeSets_.try_emplace(name, NodeSet(name));
@@ -307,39 +293,6 @@ void FemModle::finalizeElements() {
               << elementPtrs_.size() << " elements\n";
 }
 
-void FemModle::assembleLumpedMass() {
-    for (Node* n : nodes_) n->resetMass();
-    for (Element* elem : elementPtrs_) {
-        const Section* sec = elem->section();
-        if (!sec) continue;
-        const Material* matC = sec->material();
-        if (!matC) {
-            // 兜底：截面材料指针未解析（如直接调用本函数）则在此解析
-            Material* m = findMaterial(sec->materialName());
-            if (m) { const_cast<Section*>(sec)->setMaterial(m); matC = m; }
-        }
-        if (!matC || matC->density() <= 0.0) continue;
-
-        const int n = elem->numNodes();
-        coordScratch_.resize(static_cast<size_t>(3 * n));
-        massScratch_.resize(static_cast<size_t>(n));
-        elementNodeCoords(*elem, coordScratch_.data());
-        elem->lumpedMass(matC->density(), sec->thickness(), coordScratch_.data(),
-                         massScratch_.data());
-        for (int a = 0; a < n; ++a)
-            if (Node* nd = elem->node(a)) nd->addMass(massScratch_[static_cast<size_t>(a)]);
-    }
-
-    // 组装日志：集中质量已装配到节点（与 summary 中 [Mass] 一致）
-    int nWithMass = 0;
-    double totalMass = 0.0;
-    for (const Node* nd : nodes_) {
-        if (nd->mass() > 0.0) { ++nWithMass; totalMass += nd->mass(); }
-    }
-    std::cout << "[Assembly] lumped mass: " << nWithMass << " nodes, total = "
-              << totalMass << "\n";
-}
-
 // ---------------- 摘要 ----------------
 void FemModle::summary(std::ostream& os) const {
     os << "========== FEM Model Summary: " << name_ << " ==========\n";
@@ -423,9 +376,10 @@ void FemModle::summary(std::ostream& os) const {
            << p->elements().size() << " elems" << (p->model() == this ? ", owner ok" : "") << ")\n";
     os << "[Assembly]   " << (assembly().name().empty() ? "(unnamed)" : assembly().name())
        << ", " << assembly().instances().size() << " instance(s)\n";
-    for (const auto& [iname, ipart] : assembly().instances())
-        os << "   - " << iname << " -> part '"
-           << (ipart ? ipart->name() : std::string("?")) << "'\n";
+    for (const Instance* inst : assembly().instances())
+        os << "   - " << inst->name() << " -> part '"
+           << (inst->part() ? inst->part()->name() : std::string("(embedded)"))
+           << "'  " << inst->placementSummary() << "\n";
     os << "[Amplitudes] " << amplitudeStore_.size() << "\n";
     for (const auto& a : amplitudeStore_)
         os << "   - " << a->name() << " (" << a->definition() << ")\n";
@@ -433,12 +387,15 @@ void FemModle::summary(std::ostream& os) const {
     for (const Step* st : steps_) {
         os << "   - '" << st->name() << "' type=" << st->typeName();
         if (st->type() == Step::Type::ExplicitDynamic) os << ", period=" << st->timePeriod();
-        os << ", nlgeom=" << (st->nlgeom() ? "YES" : "NO") << "\n";
+        os << ", nlgeom=" << (st->nlgeom() ? "YES" : "NO")
+           << ", BCs=" << st->boundaryConditions().size()
+           << ", loads=" << st->loads().size() << "\n";
+        for (const auto& bc : st->boundaryConditions())
+            os << "       bc:  " << bc->kind() << " on '" << bc->target() << "' dof "
+               << bc->firstDof() << "-" << bc->lastDof() << " = " << bc->value() << "\n";
+        for (const auto& ld : st->loads())
+            os << "       ld:  " << ld->kind() << " on '" << ld->target() << "'\n";
     }
-    double totalMass = 0.0; size_t withMass = 0;
-    for (const Node* n : nodes_) if (n->mass() > 0.0) { ++withMass; totalMass += n->mass(); }
-    os << "[Mass]       nodes with mass: " << withMass
-       << ", total lumped mass = " << std::scientific << totalMass << std::defaultfloat << "\n";
     os << "================================================\n";
 }
 

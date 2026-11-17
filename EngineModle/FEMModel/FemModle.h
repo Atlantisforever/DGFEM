@@ -79,8 +79,6 @@ public:
     const std::vector<Part*>& parts() const { return parts_; }
     int numParts() const { return static_cast<int>(parts_.size()); }
 
-    void elementNodeCoords(const Element& elem, double* out) const;
-
     // ---------------- 集合 ----------------
     NodeSet& createNodeSet(const std::string& name);
     ElementSet& createElementSet(const std::string& name);
@@ -113,7 +111,6 @@ public:
     // ---------------- 装配接口 ----------------
     void buildTopology();
     void finalizeElements();
-    void assembleLumpedMass();
     void summary(std::ostream& os) const;
 
 private:
@@ -154,9 +151,6 @@ private:
     TimeControl timeControl_;
 
     OutputManager output_;
-
-    std::vector<double> coordScratch_;
-    std::vector<double> massScratch_;
 };
 
 } // namespace DGFEM

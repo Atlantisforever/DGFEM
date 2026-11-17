@@ -51,22 +51,35 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
     for (const auto& rec : records)
         processKeyword(rec, model, ctx);
 
-    model.finalizeElements();
-    model.assembleLumpedMass();
-
-    // 幅值引用校验：*BOUNDARY/*CLOAD/*DLOAD 的 AMPLITUDE= 引用必须已有定义
-    for (const auto& bc : model.boundaryConditions()) {
-        const std::string& an = bc->amplitudeName();
-        if (!an.empty() && !model.findAmplitude(an))
-            std::cerr << "[Abaqus_Reader] WARNING: amplitude '" << an
-                      << "' referenced by *BOUNDARY on '" << bc->target() << "' is not defined\n";
+    // 拓扑绑定 + 截面/材料/积分点装配。
+    // 泛化程序需健壮：因未支持关键字（如 *NGEN/*ELGEN）导致节点缺失时，
+    // 记录告警并保留已构建的部分模型，而不是让异常中断整个读取流程。
+    try {
+        model.finalizeElements();
+    } catch (const std::exception& ex) {
+        std::cerr << "[Abaqus_Reader] WARNING: model assembly incomplete: "
+                  << ex.what() << "\n";
     }
-    for (const auto& ld : model.loads()) {
-        const std::string& an = ld->amplitudeName();
+
+
+    // 幅值引用校验：*BOUNDARY/*CLOAD/*DLOAD 的 AMPLITUDE= 引用必须已有定义。
+    // 目标对象可能在模型级（*STEP 之前）或分析步内，两处都要检查。
+    auto checkAmplitude = [&model](const std::string& an, const std::string& what,
+                                   const std::string& target) {
         if (!an.empty() && !model.findAmplitude(an))
             std::cerr << "[Abaqus_Reader] WARNING: amplitude '" << an
-                      << "' referenced by " << ld->kind() << " on '" << ld->target()
+                      << "' referenced by " << what << " on '" << target
                       << "' is not defined\n";
+    };
+    for (const auto& bc : model.boundaryConditions())
+        checkAmplitude(bc->amplitudeName(), "*BOUNDARY", bc->target());
+    for (const auto& ld : model.loads())
+        checkAmplitude(ld->amplitudeName(), ld->kind(), ld->target());
+    for (const Step* st : model.steps()) {
+        for (const auto& bc : st->boundaryConditions())
+            checkAmplitude(bc->amplitudeName(), "*BOUNDARY(step)", bc->target());
+        for (const auto& ld : st->loads())
+            checkAmplitude(ld->amplitudeName(), ld->kind() + "(step)", ld->target());
     }
     return true;
 }
@@ -218,6 +231,11 @@ void Abaqus_Reader::handleElastic(const KeywordRecord& rec, FemModle& model, Con
         std::cerr << "[Abaqus_Reader] WARNING: *ELASTIC without *MATERIAL\n";
         return;
     }
+    // 目前只支持各向同性线弹性（阶段二不做求解，其他类型在此明确告警）
+    const std::string type = toUpper(rec.option("TYPE", "ISO"));
+    if (type != "ISO" && type != "ISOTROPIC")
+        std::cerr << "[Abaqus_Reader] WARNING: *ELASTIC, TYPE=" << rec.option("TYPE")
+                  << " not supported yet - read as isotropic (E = first value)\n";
     auto* mat = dynamic_cast<ElasticMaterial*>(model.findMaterial(ctx.currentMaterial));
     if (!mat || rec.rawLines.empty()) return;
     const auto f = splitComma(rec.rawLines.front());
@@ -304,13 +322,13 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         if (first == "ENCASTRE" || first == "FIXED") {
             auto bc = std::make_unique<DisplacementBC>(target, 1, 3, 0.0);
             bc->setAmplitudeName(ampName);
-            model.addBoundaryCondition(std::move(bc));
+            storeBC(model, ctx, std::move(bc));
             continue;
         }
         if (first == "PINNED") {
             auto bc = std::make_unique<DisplacementBC>(target, 1, 2, 0.0);
             bc->setAmplitudeName(ampName);
-            model.addBoundaryCondition(std::move(bc));
+            storeBC(model, ctx, std::move(bc));
             continue;
         }
         if (f.size() < 3) continue;
@@ -320,16 +338,16 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         if (type == "VELOCITY") {
             auto bc = std::make_unique<VelocityBC>(target, d1, d2, value);
             bc->setAmplitudeName(ampName);
-            model.addBoundaryCondition(std::move(bc));
+            storeBC(model, ctx, std::move(bc));
         } else {
             auto bc = std::make_unique<DisplacementBC>(target, d1, d2, value);
             bc->setAmplitudeName(ampName);
-            model.addBoundaryCondition(std::move(bc));
+            storeBC(model, ctx, std::move(bc));
         }
     }
 }
 
-void Abaqus_Reader::handleCload(const KeywordRecord& rec, FemModle& model, Context&) {
+void Abaqus_Reader::handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string ampName = rec.option("AMPLITUDE");   // AMPLITUDE= 引用随载荷保存
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
@@ -338,11 +356,11 @@ void Abaqus_Reader::handleCload(const KeywordRecord& rec, FemModle& model, Conte
         parseInt(f[1], dof); parseDouble(f[2], mag);
         auto load = std::make_unique<ConcentratedLoad>(f[0], dof, mag);
         load->setAmplitudeName(ampName);
-        model.addLoad(std::move(load));
+        storeLoad(model, ctx, std::move(load));
     }
 }
 
-void Abaqus_Reader::handleDload(const KeywordRecord& rec, FemModle& model, Context&) {
+void Abaqus_Reader::handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string ampName = rec.option("AMPLITUDE");   // AMPLITUDE= 引用随载荷保存
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
@@ -351,8 +369,31 @@ void Abaqus_Reader::handleDload(const KeywordRecord& rec, FemModle& model, Conte
         parseDouble(f[2], mag);
         auto load = std::make_unique<DistributedLoad>(f[0], f[1], mag);
         load->setAmplitudeName(ampName);
-        model.addLoad(std::move(load));
+        storeLoad(model, ctx, std::move(load));
     }
+}
+
+// ---------------------------------------------------------------------------
+// BC/载荷归属（Step 模块 <-> 模型的组织关系）：
+//   *STEP 块内  -> 挂到当前 Step（该步自己的边界/载荷，Abaqus 语义）
+//   *STEP 之前  -> 保留在模型级（初始条件、模型级边界）
+// ---------------------------------------------------------------------------
+void Abaqus_Reader::storeBC(FemModle& model, Context& ctx,
+                            std::unique_ptr<BoundaryCondition> bc) {
+    if (ctx.currentStepIndex >= 0) {
+        model.steps()[static_cast<size_t>(ctx.currentStepIndex)]->addBoundaryCondition(std::move(bc));
+        return;
+    }
+    model.addBoundaryCondition(std::move(bc));
+}
+
+void Abaqus_Reader::storeLoad(FemModle& model, Context& ctx,
+                              std::unique_ptr<Load> load) {
+    if (ctx.currentStepIndex >= 0) {
+        model.steps()[static_cast<size_t>(ctx.currentStepIndex)]->addLoad(std::move(load));
+        return;
+    }
+    model.addLoad(std::move(load));
 }
 
 // ---------------------------------------------------------------------------
@@ -496,12 +537,17 @@ void Abaqus_Reader::handleEndAssembly(const KeywordRecord& rec, FemModle& model)
 //   带 PART=部件名  -> 实例引用已有 Part（几何在 *PART 块内定义）
 //   无 PART=        -> 实例内嵌几何（节点/单元直接写在实例块内），
 //                      此时实例本身充当 Part，后续元素归入其中
+// 数据行（按 Abaqus 2016 手册，均可省略）：
+//   第 1 行: dx, dy, dz                          实例平移量
+//   第 2 行: a1,a2,a3, b1,b2,b3, t               绕轴 b 过点 a 转 t 度
+// 平移/转动记录在 Core::Instance（阶段二不做几何装配，仅登记不丢失）。
 // ---------------------------------------------------------------------------
 void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME");
     if (name.empty()) { recordUnknown(rec); return; }
     const std::string partName = rec.option("PART");
 
+    Instance* instance = nullptr;
     if (!partName.empty()) {
         Part* part = model.findPart(partName);
         if (!part) {
@@ -509,14 +555,36 @@ void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Co
                       << "': part '" << partName << "' not found - ignored\n";
             return;
         }
-        model.assembly().registerInstance(name, part);
+        instance = model.assembly().registerInstance(name, part);
         std::cout << "[Assembly] instance '" << name << "' -> part '"
                   << partName << "'\n";
     } else {
         Part& part = model.createPart(name);
         ctx.currentPart = &part;   // 实例块内的节点/单元归入该 Part
-        model.assembly().registerInstance(name, &part);
+        instance = model.assembly().registerInstance(name, &part);
         std::cout << "[Assembly] instance '" << name << "' (embedded geometry)\n";
+    }
+    if (!instance) return;
+
+    // ---- 数据行 -> 实例定位（平移 + 转动，均只允许出现一次）----
+    bool translationDone = false, rotationDone = false;
+    for (const auto& line : rec.rawLines) {
+        std::vector<double> vals;
+        for (const auto& tok : splitComma(line)) {
+            double v = 0.0;
+            if (parseDouble(tok, v)) vals.push_back(v);
+        }
+        if (vals.empty()) continue;
+        if (!translationDone && vals.size() >= 3) {
+            instance->setTranslation(vals[0], vals[1], vals[2]);
+            translationDone = true;
+        } else if (!rotationDone && vals.size() >= 7) {
+            instance->setRotation(vals.data(), vals.data() + 3, vals[6]);
+            rotationDone = true;
+        } else {
+            std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
+                      << "': unexpected data line ignored\n";
+        }
     }
 }
 
@@ -527,48 +595,52 @@ void Abaqus_Reader::handleEndInstance(const KeywordRecord& rec, FemModle& model,
 
 Step& Abaqus_Reader::ensureStep(FemModle& model, Context& ctx) {
     if (ctx.currentStepIndex < 0) {
+        // *STATIC 等步程序出现在 *STEP 之前时补一个缺省步（Abaqus 允许）
         model.addStep(Step("Step-1", Step::Type::Unknown));
         ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
     }
-    return *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
+    Step& st = *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
+    // Step <-> Assembly 双向链接（任务要求）：实例限定目标解析备用
+    if (!st.assembly()) st.setAssembly(&model.assembly());
+    return st;
 }
 
 void Abaqus_Reader::handleStep(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "Step-" + std::to_string(model.steps().size() + 1));
     model.addStep(Step(name, Step::Type::Unknown));
     ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
-    Step& st = *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
+    Step& st = ensureStep(model, ctx);
     if (rec.hasOption("NLGEOM")) {
         const std::string v = toUpper(rec.option("NLGEOM"));
         st.setNlgeom(v.empty() || v == "YES");
     }
 }
 
+// 步时长解析：*STATIC / *DYNAMIC(implicit) 数据行为
+//   初始增量步, 步时长, 最大增量步, 最小增量步  -> 步时长取第 2 个字段
+// *DYNAMIC, EXPLICIT 数据行为单个时长（测试样例中也见 ", 6.e-3" 形式，
+// 首字段留空 -> 同样落到第 2 个字段）。统一规则：有第 2 字段用第 2，否则用第 1。
+static double parseStepPeriod(const KeywordRecord& rec) {
+    if (rec.rawLines.empty()) return 0.0;
+    const auto f = Reader_KeyFile::splitComma(rec.rawLines.front());
+    double period = 0.0;
+    if (f.size() > 1 && Reader_KeyFile::parseDouble(f[1], period)) return period;
+    if (!f.empty() && Reader_KeyFile::parseDouble(f[0], period)) return period;
+    return 0.0;
+}
+
 void Abaqus_Reader::handleStatic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    // 就地确定步类型（不再重建 Step，避免丢失已挂接的 BC/载荷/装配指针）
     Step& st = ensureStep(model, ctx);
-    st = Step(st.name(), Step::Type::Static);
+    st.setType(Step::Type::Static);
     st.setNlgeom(false);
-    if (!rec.rawLines.empty()) {
-        const auto f = splitComma(rec.rawLines.front());
-        double t = 0; if (!f.empty()) parseDouble(f[0], t); st.setTimePeriod(t);
-    }
+    st.setTimePeriod(parseStepPeriod(rec));
 }
 
 void Abaqus_Reader::handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
-    const bool explicitFlag = rec.hasOption("EXPLICIT");
-    Step repl(st.name(), explicitFlag ? Step::Type::ExplicitDynamic : Step::Type::Unknown);
-    repl.setNlgeom(st.nlgeom());
-    repl.setOutputMode(st.outputMode());
-    repl.setOutputFrequency(st.outputFrequency());
-    if (!rec.rawLines.empty()) {
-        const auto f = splitComma(rec.rawLines.front());
-        double period = 0.0;
-        for (auto it = f.rbegin(); it != f.rend(); ++it)
-            if (parseDouble(*it, period)) break;
-        repl.setTimePeriod(period);
-    }
-    st = std::move(repl);
+    st.setType(rec.hasOption("EXPLICIT") ? Step::Type::ExplicitDynamic : Step::Type::Unknown);
+    st.setTimePeriod(parseStepPeriod(rec));
 }
 
 void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {

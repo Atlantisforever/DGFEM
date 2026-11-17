@@ -1,30 +1,48 @@
 #pragma once
 
+#include "Output.h"
+
+#include <memory>
 #include <string>
-#include <vector>
+#include <utility>
 
 namespace DGFEM {
 
 class FemModle;
 
-// 输出类：VTK 结果输出（legacy ASCII 格式起步，后续按 Abaqus 关键字组织扩展）
+// OutputManager: facade that organizes the concrete output writers (phase-2
+// task 3). It OWNS the writers (unique_ptr store) and exposes them through
+// base-class Output pointers, following the project-wide store/view rule:
+// data and classes are connected by pointers, ownership lives in one place.
+//
+//   Output (abstract base)
+//     |-- VtkOutput      geometry-only VTK verification file
+//     |-- AbaqusOutput   Abaqus-format results (stub until the solver stages)
+//
+// The VTK on/off control variable lives in main() (phase-2 task 1); this
+// manager simply performs whatever write it is asked to route.
 class OutputManager {
 public:
+    // Creates the VtkOutput and AbaqusOutput writers.
     explicit OutputManager(std::string outputDir = "out/vtk");
 
+    // ---- Output directory, propagated to every writer ----
     const std::string& outputDir() const { return outputDir_; }
-    void setOutputDir(std::string dir) { outputDir_ = std::move(dir); }
+    void setOutputDir(std::string dir);
 
-    // 输出初始网格（阶段一验收）：几何 + 节点质量 + 单元/集合信息
-    bool writeInitialMesh(const FemModle& model, const std::string& fileName = "mesh_initial.vtk") const;
+    // ---- Writer access through the base-class interface ----
+    Output& vtk() const { return *vtk_; }
+    Output& abaqus() const { return *abaqus_; }
 
-    // 输出一帧结果（阶段三起使用；当前先支持位移/质量等节点量与单元类型）
+    // ---- Convenience passthrough used by main: VTK geometry verification ----
+    bool writeInitialMesh(const FemModle& model,
+                          const std::string& fileName = "mesh_initial.vtk") const;
     bool writeFrame(const FemModle& model, int frameIndex) const;
 
 private:
-    bool writeVtk(const FemModle& model, const std::string& path, bool withStates) const;
-
-    std::string outputDir_;
+    std::string outputDir_;            // kept for queries; pushed to writers
+    std::unique_ptr<Output> vtk_;      // polymorphic view: VtkOutput
+    std::unique_ptr<Output> abaqus_;   // polymorphic view: AbaqusOutput
 };
 
 } // namespace DGFEM

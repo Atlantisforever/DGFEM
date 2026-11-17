@@ -27,8 +27,6 @@ public:
 
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
-    void lumpedMass(double density, double thickness,
-                    const double* coords, double* out) const override;
 
     // 近似面积（2D/壳）：按节点多边形 shoelace 公式在最跨度平面上投影
     double approximateArea(const double* coords) const;

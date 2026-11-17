@@ -59,12 +59,6 @@ double S4R::characteristicLength(const double* coords) const {
     return std::sqrt(std::abs(surfaceArea(coords)));
 }
 
-void S4R::lumpedMass(double density, double thickness,
-                     const double* coords, double* out) const {
-    const double m = density * thickness * std::abs(surfaceArea(coords)) / kNumNodes;
-    for (int a = 0; a < kNumNodes; ++a) out[a] = m;
-}
-
 void S4R::initializeIntegrationPoints(const Material& mat) {
     const int ng = numGaussPoints();
     std::vector<MaterialPointState*>& ips = allocateIntegrationPoints(mat);

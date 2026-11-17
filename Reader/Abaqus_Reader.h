@@ -70,6 +70,11 @@ private:
     void handleNodeOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
 
+    // BC/载荷归属：*STEP 块内出现时挂到当前 Step（Abaqus 组织逻辑），
+    // *STEP 之前出现时保留在模型级（初始条件/模型级边界）。
+    void storeBC(FemModle& model, Context& ctx, std::unique_ptr<BoundaryCondition> bc);
+    void storeLoad(FemModle& model, Context& ctx, std::unique_ptr<Load> load);
+
     Step& ensureStep(FemModle& model, Context& ctx);
 };
 

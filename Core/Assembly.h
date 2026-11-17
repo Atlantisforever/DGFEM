@@ -1,7 +1,9 @@
 #pragma once
 
+#include "Instance.h"
+
+#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace DGFEM {
@@ -12,14 +14,14 @@ class Part;
 //
 // *ASSEMBLY, NAME=xxx —— NAME 为必需参数；本身无数据行。
 // 配合 *INSTANCE（NAME=实例名, PART=部件名）把 Part 装配进总装：
-//   - 实例名 -> 源 Part 的映射登记在 instances_（*NSET/*ELSET 的
-//     instance=xxx 选项即引用该实例名）
+//   - 每个实例由 Core::Instance 类描述（实例名、源 Part 指针、平移/转动），
+//     所有权在本类（instanceStore_ unique_ptr），instances_ 为指针视图；
+//   - *NSET/*ELSET 的 instance=xxx 选项即引用该实例名；
 //   - 无 PART 选项的 *INSTANCE 允许内嵌几何（节点/单元直接写在
-//     实例块内），此时实例本身充当一个 Part
+//     实例块内），此时实例本身充当一个 Part。
 //
-// 所有权在 FemModle::partStore_，Assembly 只登记指针：
-//   parts_     参与总装的 Part 集合
-//   instances_ 实例名 -> Part 映射（保序由 parts_ 体现，此处 O(1) 查找）
+// 所有权关系：Part 在 FemModle::partStore_，Instance 在本类；
+// 各类之间一律以指针连接（Part* / Instance*）。
 class Assembly {
 public:
     Assembly() = default;
@@ -34,14 +36,17 @@ public:
     Part* findPart(const std::string& name) const;
 
     // ---- 实例登记（*INSTANCE, NAME=实例名, PART=部件名）----
-    void registerInstance(const std::string& instanceName, Part* part);
-    Part* findInstance(const std::string& instanceName) const;   // 未找到返回 nullptr
-    const std::unordered_map<std::string, Part*>& instances() const { return instances_; }
+    // 创建（或按名字取回）Instance 并绑定源 Part；返回指针供读取器继续
+    // 填入 *INSTANCE 数据行（平移/转动）。同名实例重复出现时复用原对象。
+    Instance* registerInstance(const std::string& instanceName, Part* part);
+    Instance* findInstance(const std::string& instanceName) const;   // 未找到返回 nullptr
+    const std::vector<Instance*>& instances() const { return instances_; }
 
 private:
     std::string name_;
-    std::vector<Part*> parts_;                            // 参与总装的 Part（保序）
-    std::unordered_map<std::string, Part*> instances_;    // 实例名 -> 源 Part
+    std::vector<Part*> parts_;                              // 参与总装的 Part（保序）
+    std::vector<std::unique_ptr<Instance>> instanceStore_;  // 拥有 Instance
+    std::vector<Instance*> instances_;                      // 指针视图（保序）
 };
 
 } // namespace DGFEM

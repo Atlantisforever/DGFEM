@@ -14,6 +14,7 @@
 namespace DGFEM {
 
 class TimeControl;
+class Assembly;
 
 // 分析步：对应 Abaqus *STEP；由类型决定调用哪个求解器
 class Step {
@@ -28,6 +29,9 @@ public:
 
     const std::string& name() const { return name_; }
     Type type() const { return type_; }
+    // 类型可写：读取到 *STATIC/*DYNAMIC 时就地确定步类型，
+    // 不再重建 Step 对象（重建会丢失已挂接的求解器/装配指针）。
+    void setType(Type t) { type_ = t; }
     std::string typeName() const;
 
     // ---- 求解器对象（任务要求：Step 内有对应的求解器类对象）----
@@ -41,6 +45,13 @@ public:
     void setTimeControl(TimeControl* tc) { timeControl_ = tc; }
     TimeControl*       timeControl()       { return timeControl_; }
     const TimeControl* timeControl() const { return timeControl_; }
+
+    // ---- Assembly 关联（Step 模块 <-> Assembly 模块的组织关系）----
+    // 非拥有指针：本步内的 *BOUNDARY/*CLOAD/*DLOAD 目标可能使用
+    // 实例限定名（如 "I1.TIP"），后续阶段经 Assembly::findInstance 解析。
+    void setAssembly(Assembly* a) { assembly_ = a; }
+    Assembly*       assembly()       { return assembly_; }
+    const Assembly* assembly() const { return assembly_; }
 
     // *DYNAMIC, EXPLICIT 的时间参数
     double timePeriod() const { return timePeriod_; }
@@ -81,6 +92,7 @@ private:
     bool nlgeom_ = false;
     std::unique_ptr<Solver> solverStore_;   // 本步求解器对象（工厂创建注入）
     TimeControl* timeControl_ = nullptr;    // 非拥有：模型级时间控制器
+    Assembly* assembly_ = nullptr;          // 非拥有：总装（实例限定目标解析用）
     std::vector<std::string> nodeOutVars_;
     std::vector<std::string> elemOutVars_;
     int outputFrequency_ = 0;      // 0 = 未指定

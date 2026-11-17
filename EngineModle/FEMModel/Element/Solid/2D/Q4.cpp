@@ -99,12 +99,6 @@ double Q4::characteristicLength(const double* coords) const {
     return std::sqrt(std::abs(area(coords)));
 }
 
-void Q4::lumpedMass(double density, double thickness,
-                    const double* coords, double* out) const {
-    const double m = density * thickness * std::abs(area(coords)) / kNumNodes;
-    for (int a = 0; a < kNumNodes; ++a) out[a] = m;
-}
-
 void Q4::initializeIntegrationPoints(const Material& mat) {
     std::vector<MaterialPointState*>& ips = allocateIntegrationPoints(mat);
 

@@ -26,6 +26,7 @@ add_executable(DGFEM
     "EngineModle/FEMModel/section/BeamSection.cpp"
     Core/Part.cpp
     Core/Assembly.cpp
+    Core/Instance.cpp
     Core/Contact.cpp
     Core/TimeControl.cpp
     Core/Step.cpp
@@ -41,6 +42,9 @@ add_executable(DGFEM
 
     EngineModle/FEMModel/Boundary/BoundaryCondition.cpp
     EngineModle/FEMModel/Boundary/Load.cpp
+    Output/Output.cpp
+    Output/VtkOutput.cpp
+    Output/AbaqusOutput.cpp
     Output/OutputManager.cpp
     Solvers/Explicit/ExplicitSolver.cpp
     Solvers/Static/StaticSolver.cpp

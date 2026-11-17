@@ -19,15 +19,26 @@ Part* Assembly::findPart(const std::string& name) const {
     return nullptr;
 }
 
-void Assembly::registerInstance(const std::string& instanceName, Part* part) {
-    if (instanceName.empty() || !part) return;
-    instances_[instanceName] = part;
+Instance* Assembly::registerInstance(const std::string& instanceName, Part* part) {
+    if (instanceName.empty()) return nullptr;
+    // 同名实例复用：*INSTANCE 块内数据行可能分多次到达
+    if (Instance* existing = findInstance(instanceName)) {
+        if (part) existing->setPart(part);
+        registerPart(part);
+        return existing;
+    }
+    auto inst = std::make_unique<Instance>(instanceName, part);
+    Instance* raw = inst.get();
+    instanceStore_.push_back(std::move(inst));
+    instances_.push_back(raw);
     registerPart(part);   // 实例引用的 Part 同时进入总装集合
+    return raw;
 }
 
-Part* Assembly::findInstance(const std::string& instanceName) const {
-    const auto it = instances_.find(instanceName);
-    return it != instances_.end() ? it->second : nullptr;
+Instance* Assembly::findInstance(const std::string& instanceName) const {
+    for (Instance* inst : instances_)
+        if (inst && inst->name() == instanceName) return inst;
+    return nullptr;
 }
 
 } // namespace DGFEM

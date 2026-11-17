@@ -35,20 +35,6 @@ void Node::assignGlobalDofs(int baseDof) {
     for (int i = 0; i < kMaxDof; ++i) globalDofs_[static_cast<size_t>(i)] = baseDof + i;
 }
 
-void Node::addMass(double m) {
-    // 平动集中质量：均分到 ux/uy/uz 三个平动自由度
-    for (int c = 0; c < kNDofTrans; ++c) lumpedMass_[static_cast<size_t>(c)] += m;
-}
-
-void Node::addRotaryInertia(double I) {
-    // 转动惯量：加到 rx/ry/rz 三个转动自由度
-    for (int c = 0; c < kNDofRot; ++c) lumpedMass_[kDofRx + c] += I;
-}
-
-void Node::resetMass() {
-    for (double& v : lumpedMass_) v = 0.0;
-}
-
 void Node::addElement(Element* e) {
     if (!e) return;
     if (std::find(elements_.begin(), elements_.end(), e) == elements_.end())

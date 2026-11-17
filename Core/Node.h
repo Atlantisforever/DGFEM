@@ -99,13 +99,6 @@ public:
     double  dofAccel(int i) const { return accel_[static_cast<size_t>(i)]; }
     void    setDofAccel(int i, double v) { accel_[static_cast<size_t>(i)] = v; }
 
-    // ---- 集中质量/转动惯量（由单元装配而来，对角阵按自由度存储）----
-    double mass() const { return lumpedMass_[0]; }        // 平动集中质量（每平动自由度）
-    void   addMass(double m);                             // 加到平动分量 0..2
-    double rotaryInertia(int c) const { return lumpedMass_[kDofRx + c]; }  // 转动惯量
-    void   addRotaryInertia(double I);                    // 加到转动分量 3..5
-    void   resetMass();                                   // 清零全部质量/惯量
-
     // ---- 双向绑定：Node -> Element（反向邻接）----
     const std::vector<Element*>& elements() const { return elements_; }
     int  numElements() const { return static_cast<int>(elements_.size()); }
@@ -125,11 +118,11 @@ private:
     std::vector<int> globalDofs_ = std::vector<int>(kMaxDof, -1);
     // 节点坐标（x, y, z）：Vector 预留 kDim 个分量位置
     std::vector<double> xyz_ = std::vector<double>(kDim, 0.0);
-    // 运动学与质量按 kMaxDof 容量以 Vector 预留存储（平动+转动+多场）
+    // 运动学按 kMaxDof 容量以 Vector 预留存储（平动+转动+多场）
+    // （集中质量/转动惯量随显式求解阶段接入；阶段二不做任何求解计算）
     std::vector<double> disp_  = std::vector<double>(kMaxDof, 0.0);
     std::vector<double> vel_   = std::vector<double>(kMaxDof, 0.0);
     std::vector<double> accel_ = std::vector<double>(kMaxDof, 0.0);
-    std::vector<double> lumpedMass_ = std::vector<double>(kMaxDof, 0.0);  // 对角集中质量/转动惯量
 
     Part* part_ = nullptr;                 // 回程：所属 Part
     std::vector<Element*> elements_;       // 回程：连接的单元

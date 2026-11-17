@@ -83,24 +83,6 @@ double GenericElement::characteristicLength(const double* coords) const {
     return span;
 }
 
-void GenericElement::lumpedMass(double density, double thickness,
-                                const double* coords, double* out) const {
-    const int n = numNodes();
-    double area = approximateArea(coords);
-    if (dimension_ <= 1) {
-        // 杆梁：以长度 * 单位截面积计
-        double len = characteristicLength(coords);
-        area = len;  // 厚度参数在此视为截面积
-        thickness = 1.0;
-    } else if (dimension_ == 3) {
-        // 实体：用包围盒体积近似，厚度视为 1
-        area = std::pow(characteristicLength(coords), 3);
-        thickness = 1.0;
-    }
-    const double m = density * thickness * std::fabs(area) / (n > 0 ? n : 1);
-    for (int a = 0; a < n; ++a) out[a] = m;
-}
-
 void GenericElement::initializeIntegrationPoints(const Material& mat) {
     std::vector<MaterialPointState*>& ips = allocateIntegrationPoints(mat);
 

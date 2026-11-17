@@ -95,10 +95,8 @@ public:
     const Section* section() const { return section_; }
 
     // coords 布局：[3*a + c]，a 局部节点号，c=x/y/z
+    // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
-    // out 长度 = numNodes()，集中质量写回调用方缓冲
-    virtual void lumpedMass(double density, double thickness,
-                            const double* coords, double* out) const = 0;
 
 protected:
     // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成

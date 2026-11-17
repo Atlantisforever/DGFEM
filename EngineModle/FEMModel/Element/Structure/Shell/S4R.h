@@ -33,8 +33,6 @@ public:
     // ---- 行为接口（数据均继承自顶层基类）----
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
-    void lumpedMass(double density, double thickness,
-                    const double* coords, double* out) const override;
 
     // ---- S4R 专属（纯行为/常量，无数据成员）----
     static std::array<double, 2> reducedGaussPoint() { return {{0.0, 0.0}}; }
