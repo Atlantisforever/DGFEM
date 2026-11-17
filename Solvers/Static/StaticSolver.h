@@ -8,7 +8,7 @@ namespace DGFEM {
 class StaticSolver : public Solver {
 public:
     std::string name() const override;
-    void solve(FemModle& model) override;
+    void solve(FemModle& model, Step& step) override;
 };
 
 } // namespace DGFEM

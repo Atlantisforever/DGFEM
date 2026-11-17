@@ -34,8 +34,8 @@ public:
 
     std::string kind() const override { return "BEAM SECTION"; }
 
-    const std::string& elsetName() const { return elsetName_; }
-    const std::string& materialName() const { return materialName_; }
+    const std::string& elsetName() const override { return elsetName_; }
+    const std::string& materialName() const override { return materialName_; }
     void setMaterialName(std::string name) { materialName_ = std::move(name); }
 
     Shape shape() const { return shape_; }

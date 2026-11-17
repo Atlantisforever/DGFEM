@@ -361,14 +361,14 @@ Step& Abaqus_Reader::ensureStep(FemModle& model, Context& ctx) {
         model.addStep(Step("Step-1", Step::Type::Unknown));
         ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
     }
-    return const_cast<Step&>(model.steps()[static_cast<size_t>(ctx.currentStepIndex)]);
+    return *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
 }
 
 void Abaqus_Reader::handleStep(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "Step-" + std::to_string(model.steps().size() + 1));
     model.addStep(Step(name, Step::Type::Unknown));
     ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
-    Step& st = const_cast<Step&>(model.steps()[static_cast<size_t>(ctx.currentStepIndex)]);
+    Step& st = *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
     if (rec.hasOption("NLGEOM")) {
         const std::string v = toUpper(rec.option("NLGEOM"));
         st.setNlgeom(v.empty() || v == "YES");

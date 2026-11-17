@@ -1,6 +1,7 @@
 #include "Q4.h"
 
 #include "../../../../Core/Material.h"
+#include "../../../../Core/Node.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -109,6 +110,21 @@ void Q4::initializeIntegrationPoints(const Material& mat) {
     history_.assign(static_cast<size_t>(kNumGauss) * static_cast<size_t>(nh), 0.0);
     states_.assign(kNumGauss, MaterialPointState{});
 
+    // 节点坐标（拓扑未绑定时跳过几何量填充，保持 0）
+    std::vector<double> coords;
+    const bool geomOk = topologyBound();
+    if (geomOk) {
+        coords.resize(static_cast<size_t>(3 * kNumNodes));
+        for (int a = 0; a < kNumNodes; ++a) {
+            const Node* nd = node(a);
+            coords[3 * a + 0] = nd->x();
+            coords[3 * a + 1] = nd->y();
+            coords[3 * a + 2] = nd->z();
+        }
+    }
+
+    const auto& gp = gaussPoints();
+    const auto& gw = gaussWeights();
     std::vector<MaterialPointState*> ptrs;
     ptrs.reserve(kNumGauss);
     for (int g = 0; g < kNumGauss; ++g) {
@@ -124,6 +140,13 @@ void Q4::initializeIntegrationPoints(const Material& mat) {
         s.bind(sc, st, h, nh);
         s.setMaterial(&mat);
         s.setOwner(this, g);
+        // 几何/积分信息写入积分点状态（任务要求）
+        s.setNaturalCoords(gp[static_cast<size_t>(g)][0], gp[static_cast<size_t>(g)][1]);
+        s.setWeight(gw[static_cast<size_t>(g)]);
+        if (geomOk)
+            s.setDetJ(jacobian(gp[static_cast<size_t>(g)][0],
+                               gp[static_cast<size_t>(g)][1],
+                               coords.data()).det);
         ptrs.push_back(&s);
     }
     setIntegrationPoints(std::move(ptrs));

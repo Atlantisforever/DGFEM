@@ -1,15 +1,25 @@
 #pragma once
 
+#include <array>
+
 namespace DGFEM {
 
 class Element;
 class Material;
 
-// 材料积分点状态：既描述「本积分点的数值视图」，也描述它与单元、材料的归属关系
+// 材料积分点状态基类：既描述「本积分点的数值视图」，也描述它与单元、材料的归属关系
+//
+// 多态设计（任务要求）：带虚析构，塑性/损伤等扩展状态类从此派生，
+// 单元内经 std::vector<MaterialPointState*> 统一持有。
 //
 // 数值仍是视图（分量主序 SoA）：
 //   strain_[c] / stress_[c] 指向所属单元内第 c 分量的连续数组，[0] 即本积分点，
 //   +1 即下一个积分点，便于按分量整段向量化。
+//
+// 几何/积分信息（任务要求随积分点状态保存）：
+//   detJ_            雅可比行列式（映射 |J|，质量/刚度积分的缩放因子）
+//   naturalCoords_   自然坐标 (xi, eta, zeta)，未用分量置 0
+//   weight_          高斯积分权重
 //
 // 双向绑定：
 //   MaterialPointState -> Element  : element_（回程，Element::integrationPoints()[g] 指回来）
@@ -23,6 +33,13 @@ public:
     static constexpr int kNumStressComps = 6;   // {s11, s22, s12}
 
     MaterialPointState() = default;
+    // 多态根：派生类（塑性状态、损伤状态等）经基类指针删除
+    virtual ~MaterialPointState() = default;
+    MaterialPointState(const MaterialPointState&) = default;
+    MaterialPointState& operator=(const MaterialPointState&) = default;
+
+    // 派生类标识（供需要时经 dynamic_cast 之外的轻量路径区分状态种类）
+    virtual const char* stateKind() const { return "MaterialPointState"; }
 
     // strainComps[c] / stressComps[c] 必须已定位到本积分点（即数组基址 + ip）
     void bind(double* const strainComps[kNumStrainComps],
@@ -38,6 +55,17 @@ public:
 
     const Material* material() const { return material_; }
     void            setMaterial(const Material* m) { material_ = m; }
+
+    // ---- 几何 / 积分信息 ----
+    double detJ() const { return detJ_; }
+    void   setDetJ(double v) { detJ_ = v; }
+    double weight() const { return weight_; }
+    void   setWeight(double w) { weight_ = w; }
+    // 自然坐标 (xi, eta, zeta)，低维单元未用分量置 0
+    const std::array<double, 3>& naturalCoords() const { return naturalCoords_; }
+    void setNaturalCoords(double xi, double eta, double zeta = 0.0) {
+        naturalCoords_ = {xi, eta, zeta};
+    }
 
     // ---- 应变 ----
     double  strain(int c) const { return strain_[c][0]; }
@@ -74,6 +102,10 @@ private:
     Element*        element_  = nullptr;   // 回程：所属单元
     const Material* material_ = nullptr;   // 本点所用本构
     int             localIndex_ = -1;      // 单元内积分点号
+
+    double detJ_ = 0.0;                    // 雅可比行列式 |J|
+    std::array<double, 3> naturalCoords_ = {0.0, 0.0, 0.0};   // 积分点自然坐标
+    double weight_ = 0.0;                  // 高斯权重
 };
 
 } // namespace DGFEM

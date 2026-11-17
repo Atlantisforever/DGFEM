@@ -2,6 +2,7 @@
 
 #include "../../Core/Section.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,9 @@ namespace DGFEM {
 // 数据行：
 //   均质壳：thickness
 //   复合壳：thickness, integration points, material, orientation angle, ply name（逐层）
+//
+// 铺层以指针组织（vector<Layer*>）：所有权由 layerStore_（unique_ptr）持有，
+// layers_ 仅为遍历视图——与 FemModle 的 store/view 双容器约定一致。
 class ShellSection : public Section {
 public:
     // 复合壳的铺层：厚度 / 积分点数 / 材料 / 铺层角 / 铺层名
@@ -40,13 +44,16 @@ public:
     // 复合壳：材料在每层数据行中给出
     explicit ShellSection(std::string elsetName, bool composite);
 
+    ShellSection(const ShellSection&) = delete;
+    ShellSection& operator=(const ShellSection&) = delete;
+
     std::string kind() const override { return "SHELL SECTION"; }
 
-    const std::string& elsetName() const { return elsetName_; }
-    const std::string& materialName() const { return materialName_; }
+    const std::string& elsetName() const override { return elsetName_; }
+    const std::string& materialName() const override { return materialName_; }
     void setMaterialName(std::string name) { materialName_ = std::move(name); }
 
-    double thickness() const { return thickness_; }
+    double thickness() const override { return totalThickness(); }
     void setThickness(double t) { thickness_ = t; }
 
     bool composite() const { return composite_; }
@@ -56,10 +63,12 @@ public:
     const std::string& orientation() const { return orientation_; }
     void setOrientation(std::string name) { orientation_ = std::move(name); }
 
-    const std::vector<Layer>& layers() const { return layers_; }
-    void addLayer(Layer layer);
-    void addLayer(double thickness, int integrationPoints,
-                  std::string material, double angle = 0.0, std::string name = {});
+    // 铺层指针视图（所有权在 layerStore_，调用方不负责释放）
+    const std::vector<Layer*>& layers() const { return layers_; }
+    // 复制一份铺层并入 OWNED 存储，返回引用（生命周期同本截面）
+    Layer& addLayer(const Layer& layer);
+    Layer& addLayer(double thickness, int integrationPoints,
+                    std::string material, double angle = 0.0, std::string name = {});
     double totalThickness() const;   // 复合壳为各层厚度之和，均质壳即 thickness_
 
 private:
@@ -69,7 +78,8 @@ private:
     bool composite_ = false;
     double offset_ = 0.0;
     std::string orientation_;
-    std::vector<Layer> layers_;
+    std::vector<std::unique_ptr<Layer>> layerStore_;   // 所有权
+    std::vector<Layer*> layers_;                       // 遍历视图（指针组织）
 };
 
 } // namespace DGFEM

@@ -7,8 +7,13 @@
 
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
+#include "Solver.h"
+
+#include <memory>
 
 namespace DGFEM {
+
+class TimeControl;
 
 // 分析步：对应 Abaqus *STEP；由类型决定调用哪个求解器
 class Step {
@@ -24,6 +29,18 @@ public:
     const std::string& name() const { return name_; }
     Type type() const { return type_; }
     std::string typeName() const;
+
+    // ---- 求解器对象（任务要求：Step 内有对应的求解器类对象）----
+    // 由 FemModle::run() 经工厂创建后注入；所有权在 Step，指针供访问。
+    void setSolver(std::unique_ptr<Solver> solver) { solverStore_ = std::move(solver); }
+    Solver*       solver()       { return solverStore_.get(); }
+    const Solver* solver() const { return solverStore_.get(); }
+
+    // ---- TimeControl 关联（任务要求：考虑 TimeControl 和 Step 的关系）----
+    // 指向模型级时间控制器；run 阶段以本步时长初始化并随本步推进。
+    void setTimeControl(TimeControl* tc) { timeControl_ = tc; }
+    TimeControl*       timeControl()       { return timeControl_; }
+    const TimeControl* timeControl() const { return timeControl_; }
 
     // *DYNAMIC, EXPLICIT 的时间参数
     double timePeriod() const { return timePeriod_; }
@@ -62,6 +79,8 @@ private:
     Type type_ = Type::Unknown;
     double timePeriod_ = 0.0;
     bool nlgeom_ = false;
+    std::unique_ptr<Solver> solverStore_;   // 本步求解器对象（工厂创建注入）
+    TimeControl* timeControl_ = nullptr;    // 非拥有：模型级时间控制器
     std::vector<std::string> nodeOutVars_;
     std::vector<std::string> elemOutVars_;
     int outputFrequency_ = 0;      // 0 = 未指定

@@ -1,6 +1,7 @@
 #include "GenericElement.h"
 
 #include "../../../../Core/Material.h"
+#include "../../../../Core/Node.h"
 
 #include <algorithm>
 #include <cmath>
@@ -109,6 +110,20 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
 
     states_.assign(static_cast<size_t>(numGauss_), MaterialPointState{});
 
+    // 节点坐标（拓扑未绑定时跳过几何量填充，保持 0）
+    const int nn = numNodes();
+    std::vector<double> coords;
+    const bool geomOk = topologyBound();
+    if (geomOk) {
+        coords.resize(static_cast<size_t>(3 * nn));
+        for (int a = 0; a < nn; ++a) {
+            const Node* nd = node(a);
+            coords[3 * a + 0] = nd->x();
+            coords[3 * a + 1] = nd->y();
+            coords[3 * a + 2] = nd->z();
+        }
+    }
+
     std::vector<MaterialPointState*> ptrs;
     ptrs.reserve(static_cast<size_t>(numGauss_));
     for (int g = 0; g < numGauss_; ++g) {
@@ -124,6 +139,16 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
         s.bind(sc, st, h, nh);
         s.setMaterial(&mat);
         s.setOwner(this, g);
+        // 几何/积分信息（任务要求）：本类无等参映射，用近似度量：
+        // 权重取 1，自然坐标取 0，detJ 取近似面积/体积均摊到每个积分点
+        s.setWeight(1.0);
+        if (geomOk) {
+            double measure = 0.0;
+            if (dimension_ == 2)      measure = approximateArea(coords.data());
+            else if (dimension_ == 3) measure = std::pow(characteristicLength(coords.data()), 3);
+            else                      measure = characteristicLength(coords.data());
+            s.setDetJ(measure / numGauss_);
+        }
         ptrs.push_back(&s);
     }
     setIntegrationPoints(std::move(ptrs));

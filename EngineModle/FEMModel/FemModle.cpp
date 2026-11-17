@@ -84,13 +84,21 @@ void FemModle::run() {
         return;
     }
     for (Step* step : steps_) {
-        auto solver = createSolver(step->type());
+        // 求解器对象挂到 Step 内（任务要求）；工厂按步类型选择派生类
+        if (!step->solver())
+            step->setSolver(createSolver(step->type()));
+        Solver* solver = step->solver();
         if (!solver) {
             std::cout << "[FemModle] step '" << step->name() << "' has unknown type, skipped\n";
             continue;
         }
+        // TimeControl <-> Step 关联：本步时长注入时间控制器并复位推进
+        step->setTimeControl(&timeControl_);
+        timeControl_.setTotalTime(step->timePeriod());
+        timeControl_.setDt(0.0);
+
         std::cout << "[FemModle] step '" << step->name() << "' -> " << solver->name() << "\n";
-        solver->solve(*this);
+        solver->solve(*this, *step);
     }
 }
 
@@ -236,32 +244,22 @@ void FemModle::buildTopology() {
     }
 }
 
-namespace {
-// 泛化：从任意 Section 取出 (elsetName, materialName, thickness)
-bool sectionInfo(const Section* sec, std::string& elset, std::string& mat, double& thk) {
-    if (auto* s = dynamic_cast<const SolidSection*>(sec)) {
-        elset = s->elsetName(); mat = s->materialName(); thk = s->thickness(); return true;
-    }
-    if (auto* s = dynamic_cast<const ShellSection*>(sec)) {
-        elset = s->elsetName(); mat = s->materialName(); thk = s->totalThickness(); return true;
-    }
-    if (auto* s = dynamic_cast<const BeamSection*>(sec)) {
-        elset = s->elsetName(); mat = s->materialName(); thk = 1.0; return true;
-    }
-    return false;
-}
-} // namespace
-
 void FemModle::finalizeElements() {
     buildTopology();
     for (Element* elem : elementPtrs_) {
         for (auto& secPtr : sections_) {
-            std::string elset, matName; double thk = 1.0;
-            if (!sectionInfo(secPtr.get(), elset, matName, thk)) continue;
+            // 泛化接口：经 Section 基类虚函数取 elset/厚度，材料以指针解析
+            if (!secPtr) continue;
+            const std::string& elset = secPtr->elsetName();
             ElementSet* es = findElementSet(elset);
             if (es && es->contains(elem->getId())) {
                 elem->setSection(secPtr.get());
-                if (Material* mat = findMaterial(matName))
+                // 截面 -> 材料指针解析（只做一次；名字来自 *SECTION, MATERIAL=）
+                if (!secPtr->material()) {
+                    Material* mat = findMaterial(secPtr->materialName());
+                    secPtr->setMaterial(mat);
+                }
+                if (Material* mat = secPtr->material())
                     elem->initializeIntegrationPoints(*mat);
                 break;
             }
@@ -272,16 +270,22 @@ void FemModle::finalizeElements() {
 void FemModle::assembleLumpedMass() {
     for (Node* n : nodes_) n->resetMass();
     for (Element* elem : elementPtrs_) {
-        std::string elset, matName; double thk = 1.0;
-        if (!sectionInfo(elem->section(), elset, matName, thk)) continue;
-        Material* mat = findMaterial(matName);
-        if (!mat || mat->density() <= 0.0) continue;
+        const Section* sec = elem->section();
+        if (!sec) continue;
+        const Material* matC = sec->material();
+        if (!matC) {
+            // 兜底：截面材料指针未解析（如直接调用本函数）则在此解析
+            Material* m = findMaterial(sec->materialName());
+            if (m) { const_cast<Section*>(sec)->setMaterial(m); matC = m; }
+        }
+        if (!matC || matC->density() <= 0.0) continue;
 
         const int n = elem->numNodes();
         coordScratch_.resize(static_cast<size_t>(3 * n));
         massScratch_.resize(static_cast<size_t>(n));
         elementNodeCoords(*elem, coordScratch_.data());
-        elem->lumpedMass(mat->density(), thk, coordScratch_.data(), massScratch_.data());
+        elem->lumpedMass(matC->density(), sec->thickness(), coordScratch_.data(),
+                         massScratch_.data());
         for (int a = 0; a < n; ++a)
             if (Node* nd = elem->node(a)) nd->addMass(massScratch_[static_cast<size_t>(a)]);
     }

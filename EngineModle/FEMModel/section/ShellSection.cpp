@@ -17,21 +17,25 @@ ShellSection::ShellSection(std::string elsetName, bool composite)
       thickness_(0.0),
       composite_(composite) {}
 
-void ShellSection::addLayer(Layer layer) {
+ShellSection::Layer& ShellSection::addLayer(const Layer& layer) {
     composite_ = true;
-    layers_.push_back(std::move(layer));
+    layerStore_.push_back(std::make_unique<Layer>(layer));
+    layers_.push_back(layerStore_.back().get());
+    return *layers_.back();
 }
 
-void ShellSection::addLayer(double thickness, int integrationPoints,
-                            std::string material, double angle, std::string name) {
-    addLayer(Layer(thickness, integrationPoints,
-                   std::move(material), angle, std::move(name)));
+ShellSection::Layer& ShellSection::addLayer(double thickness, int integrationPoints,
+                                            std::string material, double angle,
+                                            std::string name) {
+    return addLayer(Layer(thickness, integrationPoints,
+                          std::move(material), angle, std::move(name)));
 }
 
 double ShellSection::totalThickness() const {
     if (!composite_) return thickness_;
     double t = 0.0;
-    for (const Layer& layer : layers_) t += layer.thickness;
+    for (const Layer* layer : layers_)
+        if (layer) t += layer->thickness;
     return t;
 }
 

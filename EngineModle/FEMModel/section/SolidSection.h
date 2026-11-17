@@ -14,9 +14,9 @@ public:
 
     std::string kind() const override { return "SOLID SECTION"; }
 
-    const std::string& elsetName() const { return elsetName_; }
-    const std::string& materialName() const { return materialName_; }
-    double thickness() const { return thickness_; }
+    const std::string& elsetName() const override { return elsetName_; }
+    const std::string& materialName() const override { return materialName_; }
+    double thickness() const override { return thickness_; }
     void setThickness(double t) { thickness_ = t; }
 
 private:
