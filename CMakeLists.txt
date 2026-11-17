@@ -32,7 +32,10 @@ add_executable(DGFEM
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
     EngineModle/FEMModel/Materials/IntegrationPointState/MaterialPointState.cpp
     EngineModle/FEMModel/Element/Solid/2D/Q4.cpp
-    
+    EngineModle/FEMModel/Element/Structure/Shell/ShellElement.cpp
+    EngineModle/FEMModel/Element/Structure/Shell/S4R.cpp
+    EngineModle/FEMModel/Element/Generic/GenericElement.cpp
+
     EngineModle/FEMModel/Boundary/BoundaryCondition.cpp
     EngineModle/FEMModel/Boundary/Load.cpp
     Output/OutputManager.cpp

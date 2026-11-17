@@ -2,27 +2,76 @@
 
 #include "../Core/Reader_KeyFile.h"
 #include "../Core/Step.h"
+#include "../EngineModle/FEMModel/tool/Amplitude/Amplitude.h"
 
+#include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace DGFEM {
 
 class FemModle;
+class Part;
+class Section;
+class Amplitude;
+class KeywordRecord;
 
-// Abaqus .inp 读取器
-// 阶段二支持关键字：
-//   *PART *NODE *ELEMENT *NSET *ELSET *MATERIAL *ELASTIC *DENSITY
-//   *SOLID SECTION *BOUNDARY *CLOAD *DLOAD
-//   *STEP *STATIC *DYNAMIC,EXPLICIT *END STEP
-//   *OUTPUT *NODE OUTPUT *ELEMENT OUTPUT
-// 未知关键字输出警告并保留原始内容
+// Abaqus .inp 读取器（继承 Reader_KeyFile 的关键字解析工具）。
+//
+// 泛化设计：关键字驱动的状态机 + 工厂分派，不针对单一模型写死：
+//   *HEADING *PART *END PART *NODE *ELEMENT *NSET *ELSET *GENERATE
+//   *MATERIAL *ELASTIC *DENSITY *PLASTIC
+//   *SOLID SECTION *SHELL SECTION *BEAM SECTION
+//   *ASSEMBLY *INSTANCE *END INSTANCE *END ASSEMBLY
+//   *BOUNDARY *CLOAD *DLOAD *AMPLITUDE *BULK VISCOSITY
+//   *STEP *STATIC *DYNAMIC,EXPLICIT *END STEP *OUTPUT *NODE OUTPUT *ELEMENT OUTPUT
+// 未知关键字记录告警并保留原始数据，不静默丢弃。
+//
+// 单元通过 createElementByType 工厂按类型字符串创建（继承+多态）；
+// 材料、截面、幅值同样走工厂/多态，保证可扩展到多种类型。
 class Abaqus_Reader : public Reader_KeyFile {
 public:
-
+    ~Abaqus_Reader() override;   // 定义于 .cpp（那里 Amplitude 为完整类型）
+    bool read(const std::string& path, FemModle& model) override;
 
 private:
-    // 读取过程中的上下文（当前 Part、当前材料、当前分析步等）
+    struct Context {
+        Part* currentPart = nullptr;
+        std::string currentMaterial;
+        int currentStepIndex = -1;      // 用索引而非指针，避免 vector 扩容导致悬空
+        std::string currentElset;
+    };
 
+    void processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx);
+
+    void handleHeading(const KeywordRecord& rec, FemModle& model);
+    void handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleNode(const KeywordRecord& rec, FemModle& model);
+    void handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleNset(const KeywordRecord& rec, FemModle& model);
+    void handleElset(const KeywordRecord& rec, FemModle& model);
+    void handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleElastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleSolidSection(const KeywordRecord& rec, FemModle& model);
+    void handleShellSection(const KeywordRecord& rec, FemModle& model);
+    void handleBeamSection(const KeywordRecord& rec, FemModle& model);
+    void handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleAmplitude(const KeywordRecord& rec, FemModle& model);
+    void handleStep(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleStatic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleNodeOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
+
+    Step& ensureStep(FemModle& model, Context& ctx);
+
+    // 幅值名 -> 数据点（用于把 *BOUNDARY, amplitude=xxx 关联起来）
+    std::map<std::string, std::unique_ptr<Amplitude>> amplitudes_;
 };
 
 } // namespace DGFEM

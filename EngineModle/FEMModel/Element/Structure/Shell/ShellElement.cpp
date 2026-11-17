@@ -1,0 +1,52 @@
+#include "ShellElement.h"
+
+#include "../../../../../Core/Section.h"
+#include "../../../section/ShellSection.h"
+
+#include <cmath>
+#include <utility>
+
+namespace DGFEM {
+
+ShellElement::ShellElement(int id, std::string type, const std::vector<int>& nodeIds)
+    : Element(id, std::move(type), nodeIds) {}
+
+double ShellElement::surfaceArea(const double* coords) const {
+    const int n = numNodes();
+    if (n < 3 || !coords) return 0.0;
+
+    // 质心
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    for (int a = 0; a < n; ++a) {
+        cx += coords[3 * a + 0];
+        cy += coords[3 * a + 1];
+        cz += coords[3 * a + 2];
+    }
+    cx /= n; cy /= n; cz /= n;
+
+    // 以质心为扇心做三角剖分，面积向量累加后取模（对翘曲面稳定）
+    double nx = 0.0, ny = 0.0, nz = 0.0;
+    for (int a = 0; a < n; ++a) {
+        const int b = (a + 1) % n;
+        const double ax = coords[3 * a + 0] - cx;
+        const double ay = coords[3 * a + 1] - cy;
+        const double az = coords[3 * a + 2] - cz;
+        const double bx = coords[3 * b + 0] - cx;
+        const double by = coords[3 * b + 1] - cy;
+        const double bz = coords[3 * b + 2] - cz;
+        nx += ay * bz - az * by;
+        ny += az * bx - ax * bz;
+        nz += ax * by - ay * bx;
+    }
+    return 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+}
+
+double ShellElement::sectionThickness() const {
+    if (const Section* sec = section()) {
+        if (const auto* sh = dynamic_cast<const ShellSection*>(sec))
+            return sh->totalThickness();
+    }
+    return 1.0;
+}
+
+} // namespace DGFEM

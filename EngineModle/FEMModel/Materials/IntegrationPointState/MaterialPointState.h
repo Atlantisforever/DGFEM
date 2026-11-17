@@ -19,8 +19,8 @@ class Material;
 // 旧指针失效，不可跨该调用保存 MaterialPointState*。
 class MaterialPointState {
 public:
-    static constexpr int kNumStrainComps = 3;   // {e11, e22, 2e12}
-    static constexpr int kNumStressComps = 3;   // {s11, s22, s12}
+    static constexpr int kNumStrainComps = 6;   // {e11, e22, 2e12}
+    static constexpr int kNumStressComps = 6;   // {s11, s22, s12}
 
     MaterialPointState() = default;
 
