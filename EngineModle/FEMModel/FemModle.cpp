@@ -7,7 +7,7 @@
 #include "section/ShellSection.h"
 #include "section/BeamSection.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
-#include "Element/Solid/CPS4.h"
+#include "Element/Solid/2D/CPS4.h"
 #include "../../Reader/Abaqus_Reader.h"
 #include "../../Solvers/Solvers.h"
 
@@ -412,7 +412,3 @@ void FemModle::summary(std::ostream& os) const {
 }
 
 } // namespace DGFEM
-
-
-
-

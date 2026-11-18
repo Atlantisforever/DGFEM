@@ -132,6 +132,10 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
              k == "TRANSFORM" || k == "COUPLING" || k == "KINEMATIC" ||
              k == "DISTRIBUTING" || k == "EQUATION" || k == "MPC" ||
              k == "RIGID BODY" || k == "RIGID" || k == "TIE" || k == "CONTACT" ||
+             k == "CONTACT PAIR" || k == "DAMAGE INITIATION" ||
+             k == "DAMAGE EVOLUTION" || k == "INITIAL CONDITIONS" ||
+             k == "STEADY STATE DYNAMICS" || k == "BUCKLE" ||
+             k == "COUPLED TEMPERATURE-DISPLACEMENT" || k == "BASE MOTION" ||
              k == "SPRING" || k == "CONNECTOR" || k == "MASS" ||
              k == "INERTIA" || k == "ROTARY INERTIA" || k == "INITIAL" ||
              k == "TEMPERATURE" || k == "EXPANSION" || k == "BASE" ||
