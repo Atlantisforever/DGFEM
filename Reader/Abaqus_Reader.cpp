@@ -34,7 +34,11 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
     // 第一遍：切分为 KeywordRecord 序列
     std::vector<KeywordRecord> records;
     std::string line;
+    std::size_t lineNumber = 0;
+    bool dataBeforeKeyword = false;
+    std::size_t firstInvalidLine = 0;
     while (std::getline(in, line)) {
+        ++lineNumber;
         // 去掉行尾 \r 与首尾空白
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::string t = trim(line);
@@ -43,8 +47,22 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
             records.push_back(parseKeywordLine(t));
         else if (!records.empty())
             records.back().rawLines.push_back(t);
-        else
+        else {
             std::cerr << "[Abaqus_Reader] WARNING: data line before any keyword ignored: " << t << "\n";
+            dataBeforeKeyword = true;
+            if (firstInvalidLine == 0) firstInvalidLine = lineNumber;
+        }
+    }
+
+    if (records.empty()) {
+        std::cerr << "[Abaqus_Reader] ERROR: no Abaqus keyword records found in '"
+                  << path << "'\n";
+        return false;
+    }
+    if (dataBeforeKeyword) {
+        std::cerr << "[Abaqus_Reader] ERROR: data appeared before the first keyword at line "
+                  << firstInvalidLine << " in '" << path << "'\n";
+        return false;
     }
 
     // 第二遍：按 Abaqus 出现顺序处理

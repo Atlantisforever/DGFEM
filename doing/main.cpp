@@ -20,6 +20,8 @@
 //   1 = failed to read the inp file
 //   2 = no inp file path provided
 //   3 = VTK file write failed
+//   4 = input file does not exist or is not a regular file
+//   5 = input file contains no model data
 //   future: non-zero codes from the solver stage once it is wired in
 // ============================================================================
 #include <filesystem>
@@ -139,13 +141,35 @@ int main(int argc, char** argv) {
         exitCode = 2;                       // cannot continue without an inp path
     }
 
+    // Stop before entering the reader when the path itself is invalid.
+    if (exitCode == 0) {
+        std::error_code fsError;
+        const std::filesystem::path inputFile(inpPath);
+        if (!std::filesystem::exists(inputFile, fsError) ||
+            !std::filesystem::is_regular_file(inputFile, fsError)) {
+            std::cerr << "[main] input file does not exist or is not a regular file: "
+                      << inpPath << "\n";
+            exitCode = 4;
+        } else if (std::filesystem::file_size(inputFile, fsError) == 0) {
+            std::cerr << "[main] input file is empty: " << inpPath << "\n";
+            exitCode = 5;
+        }
+    }
+
     // ---- Step 3: load the Abaqus keyword file into the model -----------------
     // The reader (inheritance chain: Reader -> Reader_KeyFile -> Abaqus_Reader)
     // parses the keywords and fills the FemModle through the factories.
     DGFEM::FemModle model;
     if (exitCode == 0 && !model.loadFromInp(inpPath)) {
-        std::cerr << "Failed to read inp: " << inpPath << "\n";
+        std::cerr << "[main] failed to read input file: " << inpPath << "\n";
         exitCode = 1;
+    }
+
+    // A syntactically non-empty file must still produce model content.
+    if (exitCode == 0 && model.numNodes() == 0 && model.numElements() == 0) {
+        std::cerr << "[main] input file was read but contains no nodes or elements: "
+                  << inpPath << "\n";
+        exitCode = 5;
     }
 
     // ---- Step 4: print what has been read ------------------------------------
