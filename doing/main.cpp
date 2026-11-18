@@ -78,7 +78,7 @@ void printBanner() {
 // Placeholder for now - the solver is not wired in yet. When implemented,
 // this function must follow the same contract as every other stage:
 // return 0 on success (converged / completed) and a non-zero error code
-// on failure, so main can report the computation result through exitCode.
+// on failure, so main can return the computation result immediately.
 // ---------------------------------------------------------------------------
 int runComputation(DGFEM::FemModle& model) {
     (void)model;  // unused until the solver stage lands
@@ -95,15 +95,19 @@ int runComputation(DGFEM::FemModle& model) {
 // following steps are skipped, and main returns the code once at the end.
 // ============================================================================
 int main(int argc, char** argv) {
-    // Final exit code (0 = success, 1/2/3 = see file header), returned once
-    // at the single exit point below.
-    int exitCode = 0;
-
     // ---- console color: print everything in green ----------------------------
 #ifdef _WIN32
     captureConsoleColor();                                     // remember default
     setConsoleColor(FOREGROUND_GREEN | FOREGROUND_INTENSITY);  // bright green
 #endif
+
+    // Every exit path restores the console color before returning to the OS.
+    const auto finish = [&](int code) {
+#ifdef _WIN32
+        setConsoleColor(g_consoleAttr);
+#endif
+        return code;
+    };
 
     // ---- Step 1: startup banner ---------------------------------------------
     printBanner();
@@ -113,6 +117,7 @@ int main(int argc, char** argv) {
     // input validation and batch tests.
     bool writeVtk = false;
     std::string inpPath;
+    std::string vtkArg ;
 
     // argv[1] is always interpreted as the input file when it exists.
     if (argc > 1) {
@@ -122,7 +127,7 @@ int main(int argc, char** argv) {
     // argv[2] controls VTK output. Unknown flags are reported but do not
     // change the safe default (no VTK file).
     if (argc > 2) {
-        const std::string vtkArg = argv[2];
+        vtkArg = argv[2];
         if (vtkArg == "-vtk" || vtkArg == "--vtk") {
             writeVtk = true;
         } else if (vtkArg != "-novtk" && vtkArg != "--no-vtk") {
@@ -138,21 +143,21 @@ int main(int argc, char** argv) {
     }
     if (inpPath.empty()) {
         std::cerr << "No .inp file path provided.\n";
-        exitCode = 2;                       // cannot continue without an inp path
+        return finish(2);
     }
 
     // Stop before entering the reader when the path itself is invalid.
-    if (exitCode == 0) {
+    {
         std::error_code fsError;
         const std::filesystem::path inputFile(inpPath);
         if (!std::filesystem::exists(inputFile, fsError) ||
             !std::filesystem::is_regular_file(inputFile, fsError)) {
             std::cerr << "[main] input file does not exist or is not a regular file: "
                       << inpPath << "\n";
-            exitCode = 4;
+            return finish(4);
         } else if (std::filesystem::file_size(inputFile, fsError) == 0) {
             std::cerr << "[main] input file is empty: " << inpPath << "\n";
-            exitCode = 5;
+            return finish(5);
         }
     }
 
@@ -160,28 +165,26 @@ int main(int argc, char** argv) {
     // The reader (inheritance chain: Reader -> Reader_KeyFile -> Abaqus_Reader)
     // parses the keywords and fills the FemModle through the factories.
     DGFEM::FemModle model;
-    if (exitCode == 0 && !model.loadFromInp(inpPath)) {
+    if (!model.loadFromInp(inpPath)) {
         std::cerr << "[main] failed to read input file: " << inpPath << "\n";
-        exitCode = 1;
+        return finish(1);
     }
 
     // A syntactically non-empty file must still produce model content.
-    if (exitCode == 0 && model.numNodes() == 0 && model.numElements() == 0) {
+    if (model.numNodes() == 0 && model.numElements() == 0) {
         std::cerr << "[main] input file was read but contains no nodes or elements: "
                   << inpPath << "\n";
-        exitCode = 5;
+        return finish(5);
     }
 
     // ---- Step 4: print what has been read ------------------------------------
-    if (exitCode == 0) {
-        model.summary(std::cout);
-    }
+    model.summary(std::cout);
 
     // ---- Step 5: VTK output, gated by the control variable -------------------
     // The file goes to the inp file's directory so the read can be verified
     // in place; name = <inp stem>_initial.vtk. Skipped entirely when the
     // control variable writeVtk is false (nothing is written then).
-    if (exitCode == 0 && writeVtk) {
+    if (writeVtk) {
 
         const std::filesystem::path inp = std::filesystem::absolute(inpPath);
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
@@ -192,7 +195,7 @@ int main(int argc, char** argv) {
                       << (inp.parent_path() / vtkName).string() << "\n";
         } else {
             std::cerr << "[main] VTK write failed\n";
-            exitCode = 3;
+            return finish(3);
         }
 
     }
@@ -200,15 +203,5 @@ int main(int argc, char** argv) {
     // ---- Step 6: run the computation (solver stage, currently a stub) ---------
     // Runs only when every earlier stage succeeded; its return value decides
     // whether the whole job reports success.
-    if (exitCode == 0) {
-        exitCode = runComputation(model);
-    }
-
-    // ---- restore the console's default color ----------------------------------
-#ifdef _WIN32
-    setConsoleColor(g_consoleAttr);
-#endif
-
-    // ---- single exit point: every path ends here ------------------------------
-    return exitCode;
+    return finish(runComputation(model));
 }
