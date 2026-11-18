@@ -34,7 +34,15 @@ add_executable(DGFEM
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
-    EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp    EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/HenckyHyperelasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/ViscoelasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/CreepMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/DamageMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/UserMaterial.cpp
     Core/MaterialPointState.cpp
     "EngineModle/FEMModel/Element/Solid/2D/CPS4.cpp"
     EngineModle/FEMModel/Element/Structure/Shell/ShellElement.cpp
