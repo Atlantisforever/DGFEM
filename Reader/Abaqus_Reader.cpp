@@ -313,6 +313,11 @@ void Abaqus_Reader::handleElset(const KeywordRecord& rec, FemModle& model) {
 }
 
 void Abaqus_Reader::handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentPart) {
+        std::cerr << "[Abaqus_Reader] WARNING: *MATERIAL is model-level and must appear outside *PART; block ignored\n";
+        recordUnknown(rec);
+        return;
+    }
     ctx.currentMaterial = rec.option("NAME");
     if (ctx.currentMaterial.empty()) { recordUnknown(rec); return; }
     if (!model.findMaterial(ctx.currentMaterial))
