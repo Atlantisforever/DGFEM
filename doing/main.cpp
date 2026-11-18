@@ -11,11 +11,9 @@
 //
 // Command line:
 //   DGFEM <file.inp> [-novtk | -vtk]
-//     -novtk  force the VTK output switch OFF (no file written)
-//     -vtk    force the VTK output switch ON (default when no flag is given)
-//   The VTK control variable (writeVtk) manages whether the VTK file is
-//   written at all (phase-2 task 1); the flags only override it on demand,
-//   e.g. batch-testing all example .inp files without producing VTK output.
+//     argv[1] = input Abaqus keyword file
+//     argv[2] = optional VTK switch; -vtk enables output, -novtk disables it
+//   When argv[1] is absent, the input path is requested from the console.
 //
 // Exit codes:
 //   0 = success (including "VTK output disabled by switch")
@@ -108,24 +106,30 @@ int main(int argc, char** argv) {
     // ---- Step 1: startup banner ---------------------------------------------
     printBanner();
 
-    // ---- Step 2a: control variable for the VTK output ------------------------
-    // true  = write <inp stem>_initial.vtk next to the inp file (geometry only)
-    // false = skip all VTK output (used by the phase-2 batch tests)
-    // Command line flags -novtk / -vtk override this switch on demand (the
-    // variable itself stays the single place that decides about VTK output).
-    bool writeVtk = true;
-
-    // ---- Step 2b: inp file path (command line, else interactive prompt) ------
-    // Path arguments are taken in order; the recognized flags only flip the
-    // VTK switch above and are never treated as a file path.
+    // ---- Step 2: read the two command-line parameters ------------------------
+    // VTK output is opt-in. This prevents accidental files during ordinary
+    // input validation and batch tests.
+    bool writeVtk = false;
     std::string inpPath;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "-novtk" || arg == "--no-vtk")      writeVtk = false;
-        else if (arg == "-vtk" || arg == "--vtk")      writeVtk = true;
-        else if (inpPath.empty())                       inpPath = arg;
+
+    // argv[1] is always interpreted as the input file when it exists.
+    if (argc > 1) {
+        inpPath = argv[1];
     }
 
+    // argv[2] controls VTK output. Unknown flags are reported but do not
+    // change the safe default (no VTK file).
+    if (argc > 2) {
+        const std::string vtkArg = argv[2];
+        if (vtkArg == "-vtk" || vtkArg == "--vtk") {
+            writeVtk = true;
+        } else if (vtkArg != "-novtk" && vtkArg != "--no-vtk") {
+            std::cerr << "Unknown VTK flag: " << vtkArg
+                      << " (use -vtk or -novtk)\n";
+        }
+    }
+
+    // Without argv[1], allow an interactive path as a fallback.
     if (inpPath.empty()) {
         std::cout << "Enter the keyword file path: ";
         std::getline(std::cin, inpPath);
