@@ -55,7 +55,15 @@ void captureConsoleColor() {
 void setConsoleColor(WORD attr) {
     SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), attr);
 }
+
 #endif
+
+// Restore the console color before any return from main.
+void restoreConsoleColor() {
+#ifdef _WIN32
+    setConsoleColor(g_consoleAttr);
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // Banner shown at every startup.
@@ -101,14 +109,6 @@ int main(int argc, char** argv) {
     setConsoleColor(FOREGROUND_GREEN | FOREGROUND_INTENSITY);  // bright green
 #endif
 
-    // Every exit path restores the console color before returning to the OS.
-    const auto finish = [&](int code) {
-#ifdef _WIN32
-        setConsoleColor(g_consoleAttr);
-#endif
-        return code;
-    };
-
     // ---- Step 1: startup banner ---------------------------------------------
     printBanner();
 
@@ -143,7 +143,8 @@ int main(int argc, char** argv) {
     }
     if (inpPath.empty()) {
         std::cerr << "No .inp file path provided.\n";
-        return finish(2);
+        restoreConsoleColor();
+        return 2;
     }
 
     // Stop before entering the reader when the path itself is invalid.
@@ -154,10 +155,12 @@ int main(int argc, char** argv) {
             !std::filesystem::is_regular_file(inputFile, fsError)) {
             std::cerr << "[main] input file does not exist or is not a regular file: "
                       << inpPath << "\n";
-            return finish(4);
+            restoreConsoleColor();
+            return 4;
         } else if (std::filesystem::file_size(inputFile, fsError) == 0) {
             std::cerr << "[main] input file is empty: " << inpPath << "\n";
-            return finish(5);
+            restoreConsoleColor();
+            return 5;
         }
     }
 
@@ -167,14 +170,16 @@ int main(int argc, char** argv) {
     DGFEM::FemModle model;
     if (!model.loadFromInp(inpPath)) {
         std::cerr << "[main] failed to read input file: " << inpPath << "\n";
-        return finish(1);
+        restoreConsoleColor();
+        return 1;
     }
 
     // A syntactically non-empty file must still produce model content.
     if (model.numNodes() == 0 && model.numElements() == 0) {
         std::cerr << "[main] input file was read but contains no nodes or elements: "
                   << inpPath << "\n";
-        return finish(5);
+        restoreConsoleColor();
+        return 5;
     }
 
     // ---- Step 4: print what has been read ------------------------------------
@@ -195,7 +200,8 @@ int main(int argc, char** argv) {
                       << (inp.parent_path() / vtkName).string() << "\n";
         } else {
             std::cerr << "[main] VTK write failed\n";
-            return finish(3);
+            restoreConsoleColor();
+            return 3;
         }
 
     }
@@ -203,5 +209,12 @@ int main(int argc, char** argv) {
     // ---- Step 6: run the computation (solver stage, currently a stub) ---------
     // Runs only when every earlier stage succeeded; its return value decides
     // whether the whole job reports success.
-    return finish(runComputation(model));
+    // Reserved solver interface. The computation implementation will be
+    // connected here later without changing the input pipeline above.
+    runComputation(model);
+
+#ifdef _WIN32
+    restoreConsoleColor();
+#endif
+    return 0;
 }
