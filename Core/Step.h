@@ -8,6 +8,7 @@
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
 #include "Solver.h"
+#include "BulkViscosity.h"
 
 #include <memory>
 
@@ -15,6 +16,7 @@ namespace DGFEM {
 
 class TimeControl;
 class Assembly;
+class MassScaling;
 
 // 分析步：对应 Abaqus *STEP；由类型决定调用哪个求解器
 class Step {
@@ -96,6 +98,10 @@ public:
         return boundaryConditions_;
     }
     const std::vector<std::unique_ptr<Load>>& loads() const { return loads_; }
+    void addMassScaling(MassScaling* scaling) { if (scaling) massScalings_.push_back(scaling); }
+    const std::vector<MassScaling*>& massScalings() const { return massScalings_; }
+    void setBulkViscosity(std::unique_ptr<BulkViscosity> viscosity) { bulkViscosity_ = std::move(viscosity); }
+    const BulkViscosity* bulkViscosity() const { return bulkViscosity_.get(); }
 
 private:
     std::string name_;
@@ -114,6 +120,8 @@ private:
     std::string outputMode_ = "FIELD";
     std::vector<std::unique_ptr<BoundaryCondition>> boundaryConditions_;
     std::vector<std::unique_ptr<Load>> loads_;
+    std::vector<MassScaling*> massScalings_; // non-owning, model owns the objects
+    std::unique_ptr<BulkViscosity> bulkViscosity_;
 };
 
 } // namespace DGFEM

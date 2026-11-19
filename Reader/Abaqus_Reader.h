@@ -71,10 +71,22 @@ private:
     void handleHyperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx);
-    void handleSolidSection(const KeywordRecord& rec, FemModle& model);
-    void handleShellSection(const KeywordRecord& rec, FemModle& model);
-    void handleBeamSection(const KeywordRecord& rec, FemModle& model);
-    void handleGasketSection(const KeywordRecord& rec, FemModle& model);
+    void handleEos(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleFilter(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleFixedMassScaling(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleBulkViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    // 截面：Abaqus 允许 *SECTION 写在 *PART 内部（零件截面）或 *ASSEMBLY
+    // 内部（装配截面）。两者都登记到模型级容器，零件内部的额外挂到所属 Part。
+    void handleSolidSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleShellSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleBeamSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleGasketSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleSurfaceSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleEulerianSection(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    // 统一的截面登记：模型拥有对象，当前 *PART 持有非拥有指针。
+    void registerSection(FemModle& model, Context& ctx, std::unique_ptr<Section> section);
     void handleOrientation(const KeywordRecord& rec, FemModle& model);
     void handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);

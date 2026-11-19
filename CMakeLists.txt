@@ -31,6 +31,14 @@ add_executable(DGFEM
     Core/TimeControl.cpp
     Core/Step.cpp
     Core/Material.cpp
+    Core/OutputFilter.cpp
+    Core/ButterworthFilter.cpp
+    Core/ChebyshevFilter.cpp
+    Core/OutputOperatorFilter.cpp
+    Core/MassScaling.cpp
+    Core/FixedMassScaling.cpp
+    Core/BulkViscosity.cpp
+    EngineModle/FEMModel/Interaction/InteractionObjects.cpp
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
@@ -39,6 +47,7 @@ add_executable(DGFEM
     EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/FluidMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/ViscoelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/CreepMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/DamageMaterial.cpp
@@ -158,6 +167,12 @@ add_executable(DGFEM
     EngineModle/FEMModel/FemModle.cpp
     EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
 )
+
+file(GLOB INTERACTION_SOURCES CONFIGURE_DEPENDS
+    "EngineModle/FEMModel/Interaction/*.cpp"
+    "EngineModle/FEMModel/Interaction/Contact/*.cpp"
+    "EngineModle/FEMModel/Interaction/Binding/*.cpp")
+target_sources(DGFEM PRIVATE ${INTERACTION_SOURCES})
 
 # Visual Studio CMake target debugging defaults. These properties apply when
 # the startup item is shown as "DGFEM.exe - windows-x64-debug" and ensure the

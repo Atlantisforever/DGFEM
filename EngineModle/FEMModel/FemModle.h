@@ -5,6 +5,11 @@
 #include "tool/set/Sets.h"
 #include "tool/Amplitude/Amplitude.h"
 #include "../../Core/Section.h"
+#include "../../Core/AbaqusDataBlock.h"
+#include "../../Core/OutputFilter.h"
+#include "../../Core/MassScaling.h"
+#include "Interaction/InteractionObject.h"
+#include "../../Core/MassScaling.h"
 #include "../../Core/Part.h"
 #include "../../Core/Assembly.h"
 #include "../../Core/Step.h"
@@ -97,6 +102,14 @@ public:
     Section& addSection(std::unique_ptr<Section> sec);
     const std::map<std::string, std::unique_ptr<Material>>& materials() const { return materials_; }
     const std::vector<std::unique_ptr<Section>>& sections() const { return sections_; }
+    void addDataBlock(std::unique_ptr<AbaqusDataBlock> block);
+    const std::vector<std::unique_ptr<AbaqusDataBlock>>& dataBlocks() const { return dataBlocks_; }
+    void addOutputFilter(std::unique_ptr<OutputFilter> filter);
+    const std::vector<std::unique_ptr<OutputFilter>>& outputFilters() const { return outputFilters_; }
+    void addMassScaling(std::unique_ptr<MassScaling> scaling);
+    const std::vector<std::unique_ptr<MassScaling>>& massScalings() const { return massScalings_; }
+    void addInteraction(std::unique_ptr<InteractionObject> interaction);
+    const std::vector<std::unique_ptr<InteractionObject>>& interactions() const { return interactions_; }
 
     // ---------------- Orientation model data ----------------
     Orientation& addOrientation(std::unique_ptr<Orientation> orientation);
@@ -148,6 +161,10 @@ private:
     std::map<std::string, std::unique_ptr<Material>> materials_;
 
     std::vector<std::unique_ptr<Section>> sections_;
+    std::vector<std::unique_ptr<AbaqusDataBlock>> dataBlocks_;
+    std::vector<std::unique_ptr<OutputFilter>> outputFilters_;
+    std::vector<std::unique_ptr<MassScaling>> massScalings_;
+    std::vector<std::unique_ptr<InteractionObject>> interactions_;
     std::vector<std::unique_ptr<Orientation>> orientations_;
     std::unordered_map<std::string, Orientation*> orientationByName_;
 

@@ -127,6 +127,7 @@ const char* Element::categoryName(Category category) {
     case Category::Electromagnetic: return "Electromagnetic";
     case Category::Coupled: return "Coupled";
     case Category::Gasket: return "Gasket";
+    case Category::Surface: return "Surface";
     case Category::Unknown: return "Unknown";
     case Category::Count: break;
     }
@@ -185,6 +186,11 @@ struct Spec {
 };
 
 Spec specFor(const std::string& t, int nn) {
+    // ---- Eulerian/surface facets SFM* ----
+    if (t.rfind("SFM", 0) == 0) {
+        if (nn == 3) return {2, Element::Category::Surface, VTK_TRIANGLE, 1};
+        return {2, Element::Category::Surface, VTK_QUAD, 1};
+    }
     // ---- 壳单元 family S* ----
     if (!t.empty() && t[0] == 'S' && (t.size() == 2 || t[1] == '3' || t[1] == '4' || t[1] == '8' || t[1] == '6' || t[1] == '9')) {
         if (t.rfind("S4R", 0) == 0 || t.rfind("S4", 0) == 0)

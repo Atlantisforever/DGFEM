@@ -7,6 +7,15 @@
 #include "../Core/Element.h"
 #include "../Core/Section.h"
 #include "../Core/Material.h"
+#include "../Core/AbaqusDataBlock.h"
+#include "../Core/ButterworthFilter.h"
+#include "../Core/ChebyshevFilter.h"
+#include "../Core/OutputOperatorFilter.h"
+#include "../Core/FixedMassScaling.h"
+#include "../Core/BulkViscosity.h"
+#include "../EngineModle/FEMModel/Interaction/Contact/ContactObjects.h"
+#include "../EngineModle/FEMModel/Interaction/Binding/BindingObjects.h"
+#include "../EngineModle/FEMModel/Interaction/InteractionFactory.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.h"
@@ -14,10 +23,13 @@
 #include "../EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/FluidMaterial.h"
 #include "../EngineModle/FEMModel/section/SolidSection.h"
 #include "../EngineModle/FEMModel/section/ShellSection.h"
 #include "../EngineModle/FEMModel/section/BeamSection.h"
 #include "../EngineModle/FEMModel/section/GasketSection.h"
+#include "../EngineModle/FEMModel/section/SurfaceSection.h"
+#include "../EngineModle/FEMModel/section/EulerianSection.h"
 #include "../EngineModle/FEMModel/tool/Amplitude/Amplitudes.h"
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
@@ -177,10 +189,37 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "HYPERELASTIC")  handleHyperelastic(rec, model, ctx);
     else if (k == "PLASTIC")        handlePlastic(rec, model, ctx);
     else if (k == "DENSITY")        handleDensity(rec, model, ctx);
-    else if (k == "SOLID SECTION")  handleSolidSection(rec, model);
-    else if (k == "SHELL SECTION")  handleShellSection(rec, model);
-    else if (k == "BEAM SECTION")   handleBeamSection(rec, model);
-    else if (k == "GASKET SECTION") handleGasketSection(rec, model);
+    else if (k == "EOS")            handleEos(rec, model, ctx);
+    else if (k == "VISCOSITY")      handleViscosity(rec, model, ctx);
+    else if (k == "SOLID SECTION")  handleSolidSection(rec, model, ctx);
+    else if (k == "SHELL SECTION")  handleShellSection(rec, model, ctx);
+    else if (k == "BEAM SECTION")   handleBeamSection(rec, model, ctx);
+    else if (k == "GASKET SECTION") handleGasketSection(rec, model, ctx);
+    else if (k == "SURFACE SECTION") handleSurfaceSection(rec, model, ctx);
+    else if (k == "EULERIAN SECTION") handleEulerianSection(rec, model, ctx);
+    else if (k == "FILTER") handleFilter(rec, model, ctx);
+    else if (k == "EOS") model.addDataBlock(std::make_unique<EosBlock>(rec.rawLines));
+    else if (k == "VISCOSITY") model.addDataBlock(std::make_unique<ViscosityBlock>(rec.rawLines));
+    else if (k == "FIXED MASS SCALING") handleFixedMassScaling(rec, model, ctx);
+    else if (k == "BULK VISCOSITY") handleBulkViscosity(rec, model, ctx);
+    else if (k == "SURFACE" || k == "SURFACE INTERACTION" || k == "CONTACT" ||
+             k == "CONTACT INCLUSIONS" || k == "CONTACT EXCLUSIONS" ||
+             k == "CONTACT PROPERTY ASSIGNMENT" || k == "CONTACT PAIR" ||
+             k == "SURFACE BEHAVIOR" || k == "FRICTION" || k == "CONTACT DAMPING" ||
+             k == "COHESIVE BEHAVIOR" || k == "DAMAGE INITIATION" ||
+             k == "DAMAGE EVOLUTION" || k == "DEBONDING" || k == "CONTACT CONTROLS" ||
+             k == "CONTACT INITIALIZATION DATA" || k == "CONTACT MASS SCALING" ||
+             k == "CONTACT INTERFERENCE" || k == "CLEARANCE" ||
+             k == "CONTACT OUTPUT" || k == "CONTACT PRINT" ||
+             k == "TIE" || k == "RIGID BODY" || k == "COUPLING" || k == "KINEMATIC" ||
+             k == "DISTRIBUTING" || k == "UNIFORM" || k == "MPC" || k == "EQUATION" ||
+             k == "CONNECTOR SECTION" || k == "CONNECTOR BEHAVIOR" ||
+             k == "CONNECTOR ELASTICITY" || k == "CONNECTOR FRICTION" ||
+             k == "CONNECTOR DAMAGE" || k == "CONNECTOR STOP" || k == "CONNECTOR LOCK" ||
+             k == "CONNECTOR DAMPING" || k == "CONNECTOR ACTUATION") handleInteraction(rec, model, ctx);
+    else if (k == "CONTACT INCLUSIONS") model.addDataBlock(std::make_unique<ContactInclusionsBlock>(rec.rawLines));
+    else if (k == "CONTACT EXCLUSIONS") model.addDataBlock(std::make_unique<ContactExclusionsBlock>(rec.rawLines));
+    else if (k == "CONTACT PROPERTY ASSIGNMENT") model.addDataBlock(std::make_unique<ContactPropertyAssignmentBlock>(rec.rawLines));
     else if (k == "ORIENTATION")   handleOrientation(rec, model);
     else if (k == "BOUNDARY")       handleBoundary(rec, model, ctx);
     else if (k == "CLOAD")          handleCload(rec, model, ctx);
@@ -310,8 +349,24 @@ void Abaqus_Reader::applyInstancePlacement(const Instance& instance, Part& part,
                      R[1][0] * x + R[1][1] * y + R[1][2] * z + a[1],
                      R[2][0] * x + R[2][1] * y + R[2][2] * z + a[2]);
     }
-    std::cout << "[Assembly] placement applied to part '" << part.name() << "': "
-              << instance.placementSummary() << " (" << part.nodes().size() << " nodes)\n";
+    std::cout << "[Assembly] placement applied to part '" << part.name()
+              << "' (" << part.nodes().size() << " nodes)\n";
+    if (instance.hasTranslation()) {
+        const auto& t = instance.translation();
+        std::cout << "           translation: (" << t[0] << ", " << t[1]
+                  << ", " << t[2] << ")\n";
+    }
+    if (instance.hasRotation()) {
+        const auto& point = instance.rotationPoint();
+        const auto& axis = instance.rotationAxis();
+        std::cout << "           rotation: " << instance.rotationAngle()
+                  << " deg @ (" << point[0] << ", " << point[1]
+                  << ", " << point[2] << ")\n"
+                  << "           axis: (" << axis[0] << ", " << axis[1]
+                  << ", " << axis[2] << ")\n";
+    }
+    if (!instance.hasTranslation() && !instance.hasRotation())
+        std::cout << "           placement: identity\n";
 }
 
 void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -580,66 +635,171 @@ void Abaqus_Reader::handleDensity(const KeywordRecord& rec, FemModle& model, Con
     if (!f.empty() && parseDouble(f[0], rho)) mat->setDensity(rho);
 }
 
-void Abaqus_Reader::handleSolidSection(const KeywordRecord& rec, FemModle& model) {
-    const std::string elset = rec.option("ELSET");
-    const std::string matName = rec.option("MATERIAL");
+void Abaqus_Reader::handleSolidSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     double thickness = 1.0;
     if (!rec.rawLines.empty()) {
         const auto f = splitComma(rec.rawLines.front());
         if (!f.empty()) parseDouble(f[0], thickness);
     }
-    model.addSection(std::make_unique<SolidSection>(elset, matName, thickness));
+    registerSection(model, ctx, std::make_unique<SolidSection>(
+        rec.option("ELSET"), rec.option("MATERIAL"), thickness));
 }
 
-void Abaqus_Reader::handleShellSection(const KeywordRecord& rec, FemModle& model) {
-    const std::string elset = rec.option("ELSET");
-    const std::string matName = rec.option("MATERIAL");
+void Abaqus_Reader::handleShellSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const bool composite = rec.hasOption("COMPOSITE");
-    auto sec = std::make_unique<ShellSection>(elset, composite);
-    if (!matName.empty()) sec->setMaterialName(matName);
-    if (rec.hasOption("OFFSET")) {
-        double off = 0.0;
-        if (parseDouble(rec.option("OFFSET"), off)) sec->setOffset(off);
-    }
-    if (rec.hasOption("ORIENTATION")) sec->setOrientation(rec.option("ORIENTATION"));
-    if (composite) {
-        for (const auto& line : rec.rawLines) {
-            const auto f = splitComma(line);
-            if (f.size() < 2) continue;
-            double t = 0; int ng = 0;
-            parseDouble(f[0], t); parseInt(f[1], ng);
-            std::string m = f.size() > 2 ? f[2] : matName;
-            double ang = 0.0; if (f.size() > 3) parseDouble(f[3], ang);
-            std::string ply = f.size() > 4 ? f[4] : std::string();
-            sec->addLayer(t, ng, m, ang, ply);
-        }
-    } else if (!rec.rawLines.empty()) {
+    auto section = std::make_unique<ShellSection>(rec.option("ELSET"), composite);
+    section->setMaterialName(rec.option("MATERIAL"));
+    if (!rec.rawLines.empty() && !composite) {
         const auto f = splitComma(rec.rawLines.front());
-        double t = 1.0;
-        if (!f.empty()) parseDouble(f[0], t);
-        sec->setThickness(t);
+        double thickness = 1.0;
+        if (!f.empty()) parseDouble(f[0], thickness);
+        section->setThickness(thickness);
     }
-    model.addSection(std::move(sec));
+    registerSection(model, ctx, std::move(section));
 }
 
-void Abaqus_Reader::handleBeamSection(const KeywordRecord& rec, FemModle& model) {
-    const std::string elset = rec.option("ELSET");
-    const std::string matName = rec.option("MATERIAL");
-    const std::string shape = rec.option("SECTION", "GENERAL");
-    auto sec = std::make_unique<BeamSection>(elset, matName, shape);
+void Abaqus_Reader::handleBeamSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    auto section = std::make_unique<BeamSection>(
+        rec.option("ELSET"), rec.option("MATERIAL"), rec.option("SECTION", "GENERAL"));
     for (const auto& line : rec.rawLines) {
-        const auto f = splitComma(line);
         std::vector<double> row;
-        for (const auto& tok : f) { double v = 0; if (parseDouble(tok, v)) row.push_back(v); }
-        if (!row.empty()) sec->addRow(row);
+        for (const auto& token : splitComma(line)) {
+            double value = 0.0;
+            if (parseDouble(token, value)) row.push_back(value);
+        }
+        if (!row.empty()) section->addRow(row);
     }
-    model.addSection(std::move(sec));
+    registerSection(model, ctx, std::move(section));
 }
 
-void Abaqus_Reader::handleGasketSection(const KeywordRecord& rec, FemModle& model) {
-    const std::string elset = rec.option("ELSET");
-    const std::string behavior = rec.option("BEHAVIOR", "GASKET");
-    model.addSection(std::make_unique<GasketSection>(elset, behavior));
+void Abaqus_Reader::handleGasketSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    registerSection(model, ctx, std::make_unique<GasketSection>(
+        rec.option("ELSET"), rec.option("BEHAVIOR", "GASKET")));
+}
+
+void Abaqus_Reader::handleSurfaceSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    registerSection(model, ctx, std::make_unique<SurfaceSection>(rec.option("ELSET")));
+}
+
+void Abaqus_Reader::handleEulerianSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    registerSection(model, ctx, std::make_unique<EulerianSection>(rec.option("ELSET")));
+}
+
+void Abaqus_Reader::handleEos(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentMaterial.empty()) return;
+    Material* old = model.findMaterial(ctx.currentMaterial);
+    auto* fluid = dynamic_cast<FluidMaterial*>(old);
+    if (!fluid) {
+        auto replacement = std::make_unique<FluidMaterial>(ctx.currentMaterial);
+        if (old) replacement->setDensity(old->density());
+        fluid = replacement.get();
+        model.addMaterial(std::move(replacement));
+    }
+    std::vector<double> values;
+    for (const auto& line : rec.rawLines)
+        for (const auto& token : splitComma(line)) {
+            double value = 0.0;
+            if (parseDouble(token, value)) values.push_back(value);
+        }
+    fluid->setEquationOfState(rec.option("TYPE", "IDEAL GAS"), std::move(values));
+}
+
+void Abaqus_Reader::handleViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentMaterial.empty()) return;
+    Material* old = model.findMaterial(ctx.currentMaterial);
+    auto* fluid = dynamic_cast<FluidMaterial*>(old);
+    if (!fluid) {
+        auto replacement = std::make_unique<FluidMaterial>(ctx.currentMaterial);
+        if (old) replacement->setDensity(old->density());
+        fluid = replacement.get();
+        model.addMaterial(std::move(replacement));
+    }
+    std::vector<double> values;
+    for (const auto& line : rec.rawLines)
+        for (const auto& token : splitComma(line)) {
+            double value = 0.0;
+            if (parseDouble(token, value)) values.push_back(value);
+        }
+    fluid->setViscosity(rec.option("DEFINITION", "NEWTONIAN"), std::move(values));
+}
+
+static std::vector<double> parseNumericRows(const KeywordRecord& rec) {
+    std::vector<double> values;
+    for (const auto& line : rec.rawLines)
+        for (const auto& token : Reader_KeyFile::splitComma(line)) {
+            double value = 0.0;
+            if (Reader_KeyFile::parseDouble(token, value)) values.push_back(value);
+        }
+    return values;
+}
+
+void Abaqus_Reader::registerSection(FemModle& model, Context& ctx,
+                                     std::unique_ptr<Section> section) {
+    Section& stored = model.addSection(std::move(section));
+    if (ctx.currentPart) ctx.currentPart->addSection(&stored);
+}
+
+void Abaqus_Reader::handleFilter(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    (void)ctx;
+    const std::string name = rec.option("NAME", "Filter-" +
+                                       std::to_string(model.outputFilters().size() + 1));
+    const std::string type = toUpper(rec.option("TYPE", "BUTTERWORTH"));
+    const auto values = parseNumericRows(rec);
+    if (rec.hasOption("OPERATOR")) {
+        double limit = 0.0;
+        if (rec.hasOption("LIMIT")) parseDouble(rec.option("LIMIT"), limit);
+        model.addOutputFilter(std::make_unique<OutputOperatorFilter>(
+            name, toUpper(rec.option("OPERATOR")), limit,
+            toUpper(rec.option("INVARIANT"))));
+    } else if (type == "BUTTERWORTH") {
+        const double cutoff = values.empty() ? 0.0 : values[0];
+        const int order = values.size() > 1 ? static_cast<int>(values[1]) : 2;
+        model.addOutputFilter(std::make_unique<ButterworthFilter>(name, cutoff, order));
+    } else if (type == "CHEBYS1" || type == "CHEBYS2") {
+        const double cutoff = values.empty() ? 0.0 : values[0];
+        const double ripple = values.size() > 1 ? values[1] : 0.0;
+        const int order = values.size() > 2 ? static_cast<int>(values[2]) : 2;
+        model.addOutputFilter(std::make_unique<ChebyshevFilter>(
+            name, type, cutoff, ripple, order));
+    } else {
+        model.addDataBlock(std::make_unique<FilterBlock>(rec.rawLines));
+    }
+}
+
+void Abaqus_Reader::handleFixedMassScaling(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentStepIndex < 0) {
+        std::cerr << "[Abaqus_Reader] WARNING: *FIXED MASS SCALING outside *STEP ignored\n";
+        return;
+    }
+    double dt = 0.0;
+    double factor = 0.0;
+    if (rec.hasOption("DT")) parseDouble(rec.option("DT"), dt);
+    if (rec.hasOption("FACTOR")) parseDouble(rec.option("FACTOR"), factor);
+    model.addMassScaling(std::make_unique<FixedMassScaling>(
+        rec.option("ELSET"), rec.option("TYPE", "BELOW MIN"), dt, factor));
+    model.steps()[static_cast<size_t>(ctx.currentStepIndex)]->addMassScaling(
+        model.massScalings().back().get());
+}
+
+void Abaqus_Reader::handleBulkViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentStepIndex < 0) {
+        std::cerr << "[Abaqus_Reader] WARNING: *BULK VISCOSITY outside *STEP ignored\n";
+        return;
+    }
+    double linear = 0.06;
+    double quadratic = 1.2;
+    if (!rec.rawLines.empty()) {
+        const auto values = parseNumericRows(rec);
+        if (!values.empty()) linear = values[0];
+        if (values.size() > 1) quadratic = values[1];
+    }
+    model.steps()[static_cast<size_t>(ctx.currentStepIndex)]->setBulkViscosity(
+        std::make_unique<BulkViscosity>(linear, quadratic));
+}
+
+void Abaqus_Reader::handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (auto interaction = InteractionFactory::create(rec.name, rec.options, ctx.currentStepIndex, rec.rawLines))
+        model.addInteraction(std::move(interaction));
 }
 
 void Abaqus_Reader::handleOrientation(const KeywordRecord& rec, FemModle& model) {

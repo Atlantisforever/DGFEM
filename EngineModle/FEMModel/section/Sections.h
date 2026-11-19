@@ -4,5 +4,8 @@
 #include "SolidSection.h"
 #include "ShellSection.h"
 #include "BeamSection.h"
+#include "GasketSection.h"
+#include "SurfaceSection.h"
+#include "EulerianSection.h"
 
 

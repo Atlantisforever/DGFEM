@@ -7,6 +7,8 @@
 #include "section/ShellSection.h"
 #include "section/BeamSection.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
+#include "Materials/MaterialType/FluidMaterial.h"
+#include "../../Core/BulkViscosity.h"
 #include "Element/Continuum/Solid/2D/CPS4.h"
 #include "../../Reader/Abaqus_Reader.h"
 #include "../../Solvers/Solvers.h"
@@ -232,6 +234,22 @@ Section& FemModle::addSection(std::unique_ptr<Section> sec) {
     return ref;
 }
 
+void FemModle::addDataBlock(std::unique_ptr<AbaqusDataBlock> block) {
+    if (block) dataBlocks_.push_back(std::move(block));
+}
+
+void FemModle::addOutputFilter(std::unique_ptr<OutputFilter> filter) {
+    if (filter) outputFilters_.push_back(std::move(filter));
+}
+
+void FemModle::addMassScaling(std::unique_ptr<MassScaling> scaling) {
+    if (scaling) massScalings_.push_back(std::move(scaling));
+}
+
+void FemModle::addInteraction(std::unique_ptr<InteractionObject> interaction) {
+    if (interaction) interactions_.push_back(std::move(interaction));
+}
+
 Orientation& FemModle::addOrientation(std::unique_ptr<Orientation> orientation) {
     Orientation& ref = *orientation;
     orientationByName_[ref.name()] = &ref;
@@ -329,6 +347,24 @@ void FemModle::finalizeElements() {
 void FemModle::summary(std::ostream& os) const {
     os << "========== FEM Model Summary: " << name_ << " ==========\n";
     os << "[Nodes]      " << nodes_.size() << "\n";
+    std::size_t assemblyNodeCount = 0;
+    for (const Node* n : nodes_) if (n && n->part() == nullptr) ++assemblyNodeCount;
+    os << "[Assembly Nodes] " << assemblyNodeCount;
+    os << "\n";
+    for (const Node* n : nodes_) {
+        if (!n || n->part() != nullptr) continue;
+        os << "   - node " << n->getId() << "  ("
+           << n->x() << ", " << n->y() << ", " << n->z() << ")";
+        std::vector<std::string> memberships;
+        for (const auto& kv : nodeSets_) {
+            if (kv.second.contains(n->getId())) memberships.push_back(kv.first);
+        }
+        if (!memberships.empty()) {
+            os << "  node sets:";
+            for (const auto& name : memberships) os << " " << name;
+        }
+        os << "\n";
+    }
     os << "[Elements]   " << elementPtrs_.size() << "  (by type: ";
     {
         std::map<std::string, int> byType;
@@ -352,11 +388,33 @@ void FemModle::summary(std::ostream& os) const {
         }
         os << "   dimension types:";
         for (int d = 1; d <= 3; ++d) os << "  " << d << "D=" << dimCount[d];
-        os << "\n   categories:";
+        os << "\n   categories:\n";
+        const auto structural = static_cast<std::size_t>(Element::Category::Structural);
+        const auto shell = static_cast<std::size_t>(Element::Category::Shell);
+        const auto beam = static_cast<std::size_t>(Element::Category::Beam);
+        const auto cohesive = static_cast<std::size_t>(Element::Category::Cohesive);
+        const auto gasket = static_cast<std::size_t>(Element::Category::Gasket);
+        std::size_t rodCount = 0;
+        for (const Element* element : elementPtrs_) {
+            if (element && !element->type().empty() && element->type()[0] == 'T') ++rodCount;
+        }
+        os << "     - Structural: " << (catCount[structural] + catCount[shell] + catCount[beam]) << "\n"
+           << "         - Shell: " << catCount[shell] << "\n"
+           << "         - Beam: " << catCount[beam] << "\n"
+           << "         - Rod/Truss: " << rodCount << "\n";
+        os << "     - Special Purpose: " << (catCount[cohesive] + catCount[gasket]) << "\n"
+           << "         - Cohesive: " << catCount[cohesive] << "\n"
+           << "         - Gasket: " << catCount[gasket] << "\n";
         for (std::size_t i = 0; i < Element::categoryCount(); ++i) {
             const auto category = static_cast<Element::Category>(i);
-            os << " " << Element::categoryName(category)
-               << "=" << catCount[i];
+            if (category == Element::Category::Structural ||
+                category == Element::Category::Shell ||
+                category == Element::Category::Beam ||
+                category == Element::Category::Cohesive ||
+                category == Element::Category::Gasket)
+                continue;
+            os << "     - " << Element::categoryName(category)
+               << ": " << catCount[i] << "\n";
         }
         os << "\n";
         // 积分方案通过 Element 基类的统一描述汇总。numGaussPoints()
@@ -397,9 +455,36 @@ void FemModle::summary(std::ostream& os) const {
         os << "   - " << m->name() << " : " << m->kind() << ", density = " << m->density() << "\n";
         if (auto* em = dynamic_cast<const ElasticMaterial*>(m))
             os << "     E = " << em->young() << ", nu = " << em->poisson() << "\n";
+        if (auto* fm = dynamic_cast<const FluidMaterial*>(m)) {
+            os << "     EOS = " << fm->equationOfStateType()
+               << " (" << fm->equationOfStateValues().size() << " values)\n";
+            os << "     viscosity = " << fm->viscosityDefinition()
+               << " (" << fm->viscosityValues().size() << " values)\n";
+        }
     }
     os << "[Sections]   " << sections_.size() << "\n";
-    for (auto& s : sections_) os << "   - " << s->kind() << "\n";
+    for (auto& s : sections_) {
+        os << "   - " << s->kind() << "  elset='" << s->elsetName() << "'";
+        if (!s->materialName().empty()) os << "  material=" << s->materialName();
+        os << "\n";
+    }
+    os << "[Data Blocks] " << dataBlocks_.size() << "\n";
+    for (const auto& block : dataBlocks_)
+        if (block) os << "   - *" << block->kind() << " ("
+                     << block->data().size() << " data lines)\n";
+    os << "[Filters] " << outputFilters_.size() << "\n";
+    for (const auto& filter : outputFilters_)
+        if (filter) os << "   - " << filter->name() << " ["
+                       << filter->type() << "] " << filter->summary() << "\n";
+    os << "[Mass Scaling] " << massScalings_.size() << "\n";
+    for (const auto& scaling : massScalings_)
+        if (scaling) os << "   - FIXED MASS SCALING  " << scaling->summary() << "\n";
+    os << "[Interactions] " << interactions_.size() << "\n";
+    for (const auto& interaction : interactions_)
+        if (interaction) os << "   - " << interaction->keyword()
+                           << "  [" << interaction->category() << "]  "
+                           << interaction->summary()
+                           << (interaction->stepIndex() >= 0 ? " (step data)" : " (model data)") << "\n";
     os << "[BCs]        " << bcs_.size() << "\n";
     for (auto& bc : bcs_)
         os << "   - " << bc->kind() << " on '" << bc->target() << "' dof "
@@ -407,30 +492,115 @@ void FemModle::summary(std::ostream& os) const {
     os << "[Loads]      " << loads_.size() << "\n";
     for (auto& ld : loads_) os << "   - " << ld->kind() << " on '" << ld->target() << "'\n";
     os << "[Parts]      " << parts_.size() << "\n";
-    for (const Part* p : parts_)
+    for (const Part* p : parts_) {
+        if (!p) continue;
         os << "   - " << p->name() << " (" << p->nodes().size() << " nodes, "
-           << p->elements().size() << " elems" << (p->model() == this ? ", owner ok" : "") << ")\n";
+           << p->elements().size() << " elems"
+           << (p->model() == this ? ", owner ok" : "") << ")\n";
+
+        // Part 内容概览，便于确认读取状态和定位缺失的 Abaqus 块。
+        if (!p->nodes().empty()) {
+            int minNode = p->nodes().front()->getId();
+            int maxNode = minNode;
+            for (const Node* n : p->nodes()) {
+                if (!n) continue;
+                minNode = std::min(minNode, n->getId());
+                maxNode = std::max(maxNode, n->getId());
+            }
+            os << "       node id range: " << minNode << ".." << maxNode << "\n";
+        } else {
+            os << "       node id range: (none)\n";
+        }
+
+        // 零件内的单元类型构成
+        std::map<std::string, int> byType;
+        for (const Element* e : p->elements())
+            if (e) ++byType[e->type()];
+        os << "       element types:";
+        if (byType.empty()) os << " (none)";
+        for (const auto& kv : byType) os << "  " << kv.first << "=" << kv.second;
+        os << "\n";
+
+        std::map<int, int> byDimension;
+        std::size_t sectionBound = 0;
+        for (const Element* e : p->elements()) {
+            if (!e) continue;
+            ++byDimension[e->dimension()];
+            if (e->section()) ++sectionBound;
+        }
+        os << "       dimensions:";
+        if (byDimension.empty()) os << " (none)";
+        for (const auto& kv : byDimension) os << "  " << kv.first << "D=" << kv.second;
+        os << "\n";
+        os << "       elements with section: " << sectionBound << "/"
+           << p->elements().size() << "\n";
+
+        // 截面：Abaqus 允许 *SECTION 家族写在 *PART 内部，读取时挂到该零件
+        os << "       sections: " << p->sections().size();
+        if (p->sections().empty()) os << "  (none)";
+        os << "\n";
+        for (const Section* sec : p->sections()) {
+            if (!sec) continue;
+            os << "         - " << sec->kind() << "  elset='" << sec->elsetName() << "'";
+            if (!sec->materialName().empty()) os << "  material=" << sec->materialName();
+            os << "\n";
+        }
+
+        // 集合名（Abaqus 的集合名是零件局部的，这里按零件分开展示）
+        os << "       node sets (" << p->nodeSetNames().size() << "):";
+        if (p->nodeSetNames().empty()) os << "  (none)";
+        for (const auto& setName : p->nodeSetNames()) os << "  " << setName;
+        os << "\n";
+        os << "       element sets (" << p->elementSetNames().size() << "):";
+        if (p->elementSetNames().empty()) os << "  (none)";
+        for (const auto& setName : p->elementSetNames()) os << "  " << setName;
+        os << "\n";
+    }
     os << "[Assembly]   " << (assembly().name().empty() ? "(unnamed)" : assembly().name())
        << ", " << assembly().instances().size() << " instance(s)\n";
-    for (const Instance* inst : assembly().instances())
+    for (const Instance* inst : assembly().instances()) {
+        if (!inst) continue;
         os << "   - " << inst->name() << " -> part '"
            << (inst->part() ? inst->part()->name() : std::string("(embedded)"))
-           << "'  " << inst->placementSummary() << "\n";
+           << "'\n";
+        if (inst->hasTranslation()) {
+            const auto& t = inst->translation();
+            os << "       translation: (" << t[0] << ", " << t[1]
+               << ", " << t[2] << ")\n";
+        }
+        if (inst->hasRotation()) {
+            const auto& point = inst->rotationPoint();
+            const auto& axis = inst->rotationAxis();
+            os << "       rotation: " << inst->rotationAngle()
+               << " deg @ (" << point[0] << ", " << point[1]
+               << ", " << point[2] << ")\n"
+               << "       axis: (" << axis[0] << ", " << axis[1]
+               << ", " << axis[2] << ")\n";
+        }
+        if (!inst->hasTranslation() && !inst->hasRotation())
+            os << "       placement: identity\n";
+    }
     os << "[Amplitudes] " << amplitudeStore_.size() << "\n";
     for (const auto& a : amplitudeStore_)
         os << "   - " << a->name() << " (" << a->definition() << ")\n";
     os << "[Steps]      " << steps_.size() << "\n";
     for (const Step* st : steps_) {
-        os << "   - '" << st->name() << "' type=" << st->typeName();
-        if (st->type() == Step::Type::ExplicitDynamic) os << ", period=" << st->timePeriod();
-        os << ", nlgeom=" << (st->nlgeom() ? "YES" : "NO")
-           << ", BCs=" << st->boundaryConditions().size()
-           << ", loads=" << st->loads().size() << "\n";
+        os << "   - '" << st->name() << "'\n";
+        os << "       type: " << st->typeName() << "\n";
+        if (st->type() == Step::Type::ExplicitDynamic)
+            os << "       period: " << st->timePeriod() << "\n";
+        os << "       nlgeom: " << (st->nlgeom() ? "YES" : "NO") << "\n"
+           << "       boundary conditions: " << st->boundaryConditions().size() << "\n"
+           << "       loads: " << st->loads().size() << "\n"
+           << "       mass scaling: " << st->massScalings().size() << "\n";
         for (const auto& bc : st->boundaryConditions())
             os << "       bc:  " << bc->kind() << " on '" << bc->target() << "' dof "
                << bc->firstDof() << "-" << bc->lastDof() << " = " << bc->value() << "\n";
         for (const auto& ld : st->loads())
             os << "       ld:  " << ld->kind() << " on '" << ld->target() << "'\n";
+        if (st->bulkViscosity())
+            os << "       bulk viscosity: linear=" << st->bulkViscosity()->linear()
+               << ", quadratic=" << st->bulkViscosity()->quadratic() << "\n";
     }
     os << "================================================\n";
 }

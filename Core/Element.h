@@ -31,7 +31,7 @@ class Element {
 public:
     enum class Category {
         Solid, Structural, Shell, Beam, Cohesive,
-        Thermal, Acoustic, Electromagnetic, Coupled, Gasket, Unknown, Count
+        Thermal, Acoustic, Electromagnetic, Coupled, Gasket, Surface, Unknown, Count
     };
     // 几何形状只描述单元拓扑，不参与力学计算。由工厂创建时根据
     // Abaqus 类型确定，供后续网格/云图输出模块统一查询。

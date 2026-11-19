@@ -146,7 +146,6 @@ int main(int argc, char** argv) {
     }
     if (inpPath.empty()) {
         std::cerr << "No .inp file path provided.\n";
-        restoreConsoleColor();
         return 2;
     }
 
@@ -158,11 +157,9 @@ int main(int argc, char** argv) {
             !std::filesystem::is_regular_file(inputFile, fsError)) {
             std::cerr << "[main] input file does not exist or is not a regular file: "
                       << inpPath << "\n";
-            restoreConsoleColor();
             return 4;
         } else if (std::filesystem::file_size(inputFile, fsError) == 0) {
             std::cerr << "[main] input file is empty: " << inpPath << "\n";
-            restoreConsoleColor();
             return 5;
         }
     }
@@ -173,7 +170,6 @@ int main(int argc, char** argv) {
     DGFEM::FemModle model;
     if (!model.loadFromInp(inpPath)) {
         std::cerr << "[main] failed to read input file: " << inpPath << "\n";
-        restoreConsoleColor();
         return 1;
     }
 
@@ -202,7 +198,6 @@ int main(int argc, char** argv) {
                       << (vtkDir / vtkName).string() << "\n";
         } else {
             std::cerr << "[main] VTK write failed\n";
-            restoreConsoleColor();
             return 3;
         }
 
@@ -215,9 +210,7 @@ int main(int argc, char** argv) {
     // connected here later without changing the input pipeline above.
     runComputation(model);
 
-#ifdef _WIN32
-    restoreConsoleColor();
-#endif
+
     return 0;
 }
 
