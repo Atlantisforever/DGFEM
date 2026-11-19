@@ -44,3 +44,5 @@ std::unique_ptr<Amplitude> createAmplitude(const std::string& definition,
 }
 
 } // namespace DGFEM
+
+

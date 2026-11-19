@@ -7,7 +7,7 @@
 #include "section/ShellSection.h"
 #include "section/BeamSection.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
-#include "Element/Solid/2D/CPS4.h"
+#include "Element/Continuum/Solid/2D/CPS4.h"
 #include "../../Reader/Abaqus_Reader.h"
 #include "../../Solvers/Solvers.h"
 
@@ -137,11 +137,15 @@ Node* FemModle::addNode(int id, double x, double y, double z) {
 
 Node* FemModle::findNode(int id) {
     const auto it = globalToLocalId_.find(id);
-    return it != globalToLocalId_.end() ? nodes_[static_cast<size_t>(it->second)] : nullptr;
+    if (it == globalToLocalId_.end() || it->second < 0 ||
+        it->second >= static_cast<int>(nodes_.size())) return nullptr;
+    return nodes_[static_cast<size_t>(it->second)];
 }
 const Node* FemModle::findNode(int id) const {
     const auto it = globalToLocalId_.find(id);
-    return it != globalToLocalId_.end() ? nodes_[static_cast<size_t>(it->second)] : nullptr;
+    if (it == globalToLocalId_.end() || it->second < 0 ||
+        it->second >= static_cast<int>(nodes_.size())) return nullptr;
+    return nodes_[static_cast<size_t>(it->second)];
 }
 
 int FemModle::globalIdOf(int localId) const {
@@ -159,17 +163,17 @@ void FemModle::registerElement(Element* elem) {
     if (elem) elementPtrs_.push_back(elem);
 }
 Element* FemModle::findElement(int id) {
-    for (Element* e : elementPtrs_) if (e->getId() == id) return e;
+    for (Element* e : elementPtrs_) if (e && e->getId() == id) return e;
     return nullptr;
 }
 const Element* FemModle::findElement(int id) const {
-    for (const Element* e : elementPtrs_) if (e->getId() == id) return e;
+    for (const Element* e : elementPtrs_) if (e && e->getId() == id) return e;
     return nullptr;
 }
 
 // ---------------- Part ----------------
 Part& FemModle::createPart(const std::string& name) {
-    for (Part* p : parts_) if (p->name() == name) return *p;
+    for (Part* p : parts_) if (p && p->name() == name) return *p;
     partStore_.push_back(std::make_unique<Part>(name));
     Part* p = partStore_.back().get();
     p->setModel(this);
@@ -189,10 +193,12 @@ Part& FemModle::defaultPart() {
 // ---------------- 集合 ----------------
 NodeSet& FemModle::createNodeSet(const std::string& name) {
     auto [it, _] = nodeSets_.try_emplace(name, NodeSet(name));
+    it->second.setOwner(this, Set::Scope::Model, name_);
     return it->second;
 }
 ElementSet& FemModle::createElementSet(const std::string& name) {
     auto [it, _] = elemSets_.try_emplace(name, ElementSet(name));
+    it->second.setOwner(this, Set::Scope::Model, name_);
     return it->second;
 }
 NodeSet* FemModle::findNodeSet(const std::string& name) {
@@ -254,10 +260,16 @@ Step& FemModle::addStep(Step step) {
 
 // ---------------- 拓扑绑定 ----------------
 void FemModle::buildTopology() {
-    for (Node* n : nodes_) { n->clearElements(); n->setPart(nullptr); }
+    for (Node* n : nodes_) {
+        if (!n) continue;
+        n->clearElements();
+        n->setPart(nullptr);
+    }
 
     for (Part* part : parts_) {
+        if (!part) continue;
         for (Element* elem : part->elements()) {
+            if (!elem) continue;
             std::vector<Node*> ptrs;
             ptrs.reserve(elem->nodeIds().size());
             for (int nid : elem->nodeIds()) {
@@ -268,7 +280,9 @@ void FemModle::buildTopology() {
                 ptrs.push_back(n);
             }
             elem->setNodePointers(std::move(ptrs));
-            for (Node* n : elem->nodes()) n->addElement(elem);
+            for (Node* n : elem->nodes()) {
+                if (n) n->addElement(elem);
+            }
         }
         part->bindNodes();
     }
@@ -323,25 +337,28 @@ void FemModle::summary(std::ostream& os) const {
     os << ")\n";
     {
         int dimCount[4] = {0, 0, 0, 0};
-        int catCount[6] = {0, 0, 0, 0, 0, 0};
+        std::vector<int> catCount(Element::categoryCount(), 0);
         for (const Element* e : elementPtrs_) {
             const int d = e->dimension();
             if (d >= 1 && d <= 3) ++dimCount[d];
-            ++catCount[static_cast<int>(e->category())];
+            const auto category = static_cast<std::size_t>(e->category());
+            if (category < catCount.size()) ++catCount[category];
         }
         os << "   dimension types:";
         for (int d = 1; d <= 3; ++d) os << "  " << d << "D=" << dimCount[d];
-        os << "\n   categories: Solid=" << catCount[static_cast<int>(Element::Category::Solid)]
-           << " Shell=" << catCount[static_cast<int>(Element::Category::Shell)]
-           << " Beam=" << catCount[static_cast<int>(Element::Category::Beam)]
-           << " Structural=" << catCount[static_cast<int>(Element::Category::Structural)]
-           << " Cohesive=" << catCount[static_cast<int>(Element::Category::Cohesive)]
-           << " Unknown=" << catCount[static_cast<int>(Element::Category::Unknown)] << "\n";
-        // 积分方案：按 (类型, 每单元高斯点数, 是否缩减积分) 汇总，验证 S4R 确为 1 点缩减积分
+        os << "\n   categories:";
+        for (std::size_t i = 0; i < Element::categoryCount(); ++i) {
+            const auto category = static_cast<Element::Category>(i);
+            os << " " << Element::categoryName(category)
+               << "=" << catCount[i];
+        }
+        os << "\n";
+        // 积分方案通过 Element 基类的统一描述汇总。numGaussPoints()
+        // 是单元声明的方案点数，适用于尚未绑定材料的模型以及所有派生类。
         {
             std::map<std::tuple<std::string, int, bool>, int> byScheme;
             for (const Element* e : elementPtrs_)
-                ++byScheme[std::make_tuple(e->type(), e->numIntegrationPoints(),
+                ++byScheme[std::make_tuple(e->type(), e->numGaussPoints(),
                                            e->reducedIntegration())];
             os << "   integration schemes (type / gauss-pts / reduced):\n";
             for (auto& kv : byScheme)
@@ -352,7 +369,8 @@ void FemModle::summary(std::ostream& os) const {
         }
         if (elementPtrs_.size() <= 32)
             for (const Element* e : elementPtrs_)
-                os << "   - elem " << e->getId() << " [" << e->type() << "] " << e->dimensionLabel() << "\n";
+                os << "   - elem " << e->getId() << " [" << e->type() << "] "
+                   << e->dimensionLabel() << " geometry=" << e->geometryShapeName() << "\n";
     }
     {
         size_t links = 0, orphanNodes = 0, unbound = 0;
@@ -412,3 +430,5 @@ void FemModle::summary(std::ostream& os) const {
 }
 
 } // namespace DGFEM
+
+

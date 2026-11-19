@@ -67,3 +67,5 @@ double SmoothStepAmplitude::value(double time) const {
 }
 
 } // namespace DGFEM
+
+

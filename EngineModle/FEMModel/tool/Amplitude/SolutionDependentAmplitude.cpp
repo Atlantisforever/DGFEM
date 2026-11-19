@@ -14,3 +14,5 @@ double SolutionDependentAmplitude::value(double) const {
 }
 
 } // namespace DGFEM
+
+

@@ -25,3 +25,5 @@ double Amplitude::evaluate(double time) const {
 }
 
 } // namespace DGFEM
+
+

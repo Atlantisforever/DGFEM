@@ -16,3 +16,5 @@ double EquallySpacedAmplitude::value(double time) const {
 }
 
 } // namespace DGFEM
+
+

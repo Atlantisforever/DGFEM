@@ -11,3 +11,5 @@ SolidSection::SolidSection(std::string elsetName, std::string materialName, doub
       thickness_(thickness) {}
 
 } // namespace DGFEM
+
+

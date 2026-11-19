@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <vector>
 #include <utility>
 
 namespace DGFEM {
@@ -28,12 +29,29 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
 
     const auto& nodes = model.nodes();       // global node pointer view
     const auto& elements = model.elements(); // global element pointer view
-    const int nNodes = static_cast<int>(nodes.size());
+    std::vector<const Node*> validNodes;
+    validNodes.reserve(nodes.size());
+    for (const Node* node : nodes) if (node) validNodes.push_back(node);
+    const int nNodes = static_cast<int>(validNodes.size());
 
     // Map inp node id -> VTK point index (dense 0..nNodes-1).
     std::map<int, int> vtkIndex;
     for (int i = 0; i < nNodes; ++i)
-        vtkIndex[nodes[static_cast<size_t>(i)]->getId()] = i;
+        vtkIndex[validNodes[static_cast<size_t>(i)]->getId()] = i;
+
+    std::vector<const Element*> validElements;
+    validElements.reserve(elements.size());
+    for (const Element* element : elements) {
+        if (!element || element->vtkType() < 0 || element->nodeIds().empty()) continue;
+        bool valid = true;
+        for (int nodeId : element->nodeIds()) {
+            if (vtkIndex.find(nodeId) == vtkIndex.end()) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) validElements.push_back(element);
+    }
 
     // ---- VTK header ----
     out << "# vtk DataFile Version 3.0\n";
@@ -43,17 +61,17 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
 
     // ---- POINTS: node coordinates (geometry only) ----
     out << "POINTS " << nNodes << " double\n";
-    for (const Node* n : nodes)
+    for (const Node* n : validNodes)
         out << n->x() << " " << n->y() << " " << n->z() << "\n";
 
     // ---- CELLS: element connectivity (counts + mapped point indices) ----
-    size_t totalCells = elements.size();
+    size_t totalCells = validElements.size();
     size_t totalInts = 0;
-    for (const Element* e : elements)
+    for (const Element* e : validElements)
         totalInts += 1 + static_cast<size_t>(e->numNodes());
 
     out << "CELLS " << totalCells << " " << totalInts << "\n";
-    for (const Element* e : elements) {
+    for (const Element* e : validElements) {
         out << e->numNodes();
         for (int nid : e->nodeIds()) {
             auto it = vtkIndex.find(nid);
@@ -64,7 +82,7 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
 
     // ---- CELL_TYPES: polymorphic per-element VTK cell type ----
     out << "CELL_TYPES " << totalCells << "\n";
-    for (const Element* e : elements) out << e->vtkType() << "\n";
+    for (const Element* e : validElements) out << e->vtkType() << "\n";
 
     // Geometry only: no POINT_DATA / CELL_DATA blocks are written here
     // (phase-1 requirement 7 - the VTK file must not carry mass or fields).
@@ -72,3 +90,5 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
 }
 
 } // namespace DGFEM
+
+

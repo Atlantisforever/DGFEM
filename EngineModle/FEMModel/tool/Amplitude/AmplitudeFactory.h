@@ -25,3 +25,5 @@ std::unique_ptr<Amplitude> createAmplitude(const std::string& definition,
                                            double smooth = 0.25);
 
 } // namespace DGFEM
+
+

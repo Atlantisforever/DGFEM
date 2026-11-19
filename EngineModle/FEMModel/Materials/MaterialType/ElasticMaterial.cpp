@@ -41,3 +41,5 @@ std::unique_ptr<MaterialPointState> ElasticMaterial::createPointState() const {
 }
 
 } // namespace DGFEM
+
+

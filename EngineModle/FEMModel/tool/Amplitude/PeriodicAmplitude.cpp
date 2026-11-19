@@ -32,3 +32,5 @@ double PeriodicAmplitude::value(double time) const {
 }
 
 } // namespace DGFEM
+
+

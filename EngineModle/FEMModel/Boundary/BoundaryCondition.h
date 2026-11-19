@@ -14,6 +14,12 @@ public:
 
     // 目标可以是节点号字符串或集合名（解析阶段再判定）
     const std::string& target() const { return target_; }
+    void setQualifiedTarget(std::string assembly, std::string instance, std::string set) {
+        assemblyName_ = std::move(assembly); instanceName_ = std::move(instance); setName_ = std::move(set);
+    }
+    const std::string& assemblyName() const { return assemblyName_; }
+    const std::string& instanceName() const { return instanceName_; }
+    const std::string& setName() const { return setName_; }
     int firstDof() const { return firstDof_; }
     int lastDof()  const { return lastDof_; }
     double value() const { return value_; }
@@ -30,6 +36,9 @@ private:
     int lastDof_  = 1;
     double value_ = 0.0;
     std::string amplitudeName_;   // AMPLITUDE= 引用的幅值曲线名
+    std::string assemblyName_;
+    std::string instanceName_;
+    std::string setName_;
 };
 
 // 位移边界条件：*BOUNDARY, TYPE=DISPLACEMENT（默认类型）
@@ -47,3 +56,5 @@ public:
 };
 
 } // namespace DGFEM
+
+

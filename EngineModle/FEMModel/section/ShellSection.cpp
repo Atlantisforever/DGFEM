@@ -40,3 +40,5 @@ double ShellSection::totalThickness() const {
 }
 
 } // namespace DGFEM
+
+

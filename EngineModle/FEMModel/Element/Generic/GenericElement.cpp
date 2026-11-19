@@ -94,6 +94,9 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
         coords.resize(static_cast<size_t>(3 * nn));
         for (int a = 0; a < nn; ++a) {
             const Node* nd = node(a);
+            if (!nd) {
+                return;
+            }
             coords[3 * a + 0] = nd->x();
             coords[3 * a + 1] = nd->y();
             coords[3 * a + 2] = nd->z();
@@ -116,3 +119,5 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
 }
 
 } // namespace DGFEM
+
+

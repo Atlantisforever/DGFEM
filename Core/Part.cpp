@@ -34,6 +34,7 @@ void Part::addNode(Node* node) {
 void Part::bindNodes() {
     nodes_.clear();
     for (Element* elem : elements_) {
+        if (!elem) continue;
         for (Node* n : elem->nodes()) {
             if (n && std::find(nodes_.begin(), nodes_.end(), n) == nodes_.end()) {
                 nodes_.push_back(n);
@@ -69,3 +70,5 @@ void Part::addElementSet(const std::string& setName) {
 }
 
 } // namespace DGFEM
+
+

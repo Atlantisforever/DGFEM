@@ -19,3 +19,5 @@ double DecayAmplitude::value(double time) const {
 }
 
 } // namespace DGFEM
+
+

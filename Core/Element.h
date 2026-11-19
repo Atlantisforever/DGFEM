@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <cstddef>
 
 #include "MaterialPointState.h"
 
@@ -28,7 +29,16 @@ class Material;
 // 本类拥有裸指针资源，禁止拷贝；经 Part::elementStore_（unique_ptr）持有。
 class Element {
 public:
-    enum class Category { Solid, Structural, Shell, Beam, Cohesive, Unknown };
+    enum class Category {
+        Solid, Structural, Shell, Beam, Cohesive,
+        Thermal, Acoustic, Electromagnetic, Coupled, Gasket, Unknown, Count
+    };
+    // 几何形状只描述单元拓扑，不参与力学计算。由工厂创建时根据
+    // Abaqus 类型确定，供后续网格/云图输出模块统一查询。
+    enum class GeometryShape {
+        Unknown, Line2, Line3, Triangle3, Triangle6, Quad4, Quad8, Quad9,
+        Tetra4, Tetra10, Hex8, Hex20, Wedge6, Wedge15, Pyramid5
+    };
 
     // 完整构造：类型描述一并传入（派生类不保存任何数据）
     Element(int id, std::string type, const std::vector<int>& nodeIds,
@@ -62,6 +72,8 @@ public:
 
     // ---- 类型描述（数据在基类，只读）----
     Category category() const { return category_; }
+    GeometryShape geometryShape() const { return geometryShape_; }
+    const char* geometryShapeName() const;
     // 空间/结构维度：1=杆梁, 2=平面/壳, 3=实体
     int dimension() const { return dimension_; }
     std::string dimensionLabel() const;
@@ -71,6 +83,12 @@ public:
     // 缩减积分单元通常配合沙漏控制使用。
     bool reducedIntegration() const { return reducedIntegration_; }
     int  numGaussPoints() const { return numGaussPoints_; }
+    // Keep category metadata in the polymorphic base so diagnostics remain
+    // valid when new element families are added.
+    static constexpr std::size_t categoryCount() {
+        return static_cast<std::size_t>(Category::Count);
+    }
+    static const char* categoryName(Category category);
     // 沙漏控制开关（缩减积分壳默认开启）
     bool hourglassControl() const { return hourglassControl_; }
     void setHourglassControl(bool on) { hourglassControl_ = on; }
@@ -113,6 +131,7 @@ protected:
 
     int dimension_ = 0;                               // 1=杆梁, 2=平面/壳, 3=实体
     Category category_ = Category::Unknown;
+    GeometryShape geometryShape_ = GeometryShape::Unknown;
 
     int vtkType_ = -1;                                // VTK legacy cell type
     int numGaussPoints_ = 0;                          // 积分点数量
@@ -135,3 +154,5 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
                                              const std::vector<int>& nodeIds);
 
 } // namespace DGFEM
+
+

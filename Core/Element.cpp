@@ -3,57 +3,61 @@
 #include "Node.h"
 #include "Material.h"
 #include "MaterialPointState.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPS4.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S4R.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS4.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S4R.h"
 #include "../EngineModle/FEMModel/Element/Generic/GenericElement.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/BeamElement.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/SpecialElement.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/CohesiveElement.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/COH3D8.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D4.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D10.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D5.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D6.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D8.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D8R.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D20.h"
-#include "../EngineModle/FEMModel/Element/Solid/3D/C3D20R.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S8R.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/B33.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPS3.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPS6.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPS8.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPE3.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPE4.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPE6.h"
-#include "../EngineModle/FEMModel/Element/Solid/2D/CPE8.h"
-#include "../EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX3.h"
-#include "../EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX4.h"
-#include "../EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX6.h"
-#include "../EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX8.h"
-#include "../EngineModle/FEMModel/Element/Structure/Rod/T2D2.h"
-#include "../EngineModle/FEMModel/Element/Structure/Rod/T2D3.h"
-#include "../EngineModle/FEMModel/Element/Structure/Rod/T3D2.h"
-#include "../EngineModle/FEMModel/Element/Structure/Rod/T3D3.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S3.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S4.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S6.h"
-#include "../EngineModle/FEMModel/Element/Structure/Shell/S8.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/B21.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/B22.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/B31.h"
-#include "../EngineModle/FEMModel/Element/Structure/Beam/B32.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/COH2D4.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/COH2D6.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/COH3D6.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/CONN3D2.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/MASS.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/ROTARYI.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/SPRING1.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/SPRING2.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/SPRINGA.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/R3D3.h"
-#include "../EngineModle/FEMModel/Element/SpecialElement/R3D4.h"
+#include "../EngineModle/FEMModel/Element/Generic/ElementFamilies.h"
+#include "../EngineModle/FEMModel/Element/Generic/SpecializedElements.h"
+#include "../EngineModle/FEMModel/Element/Special/Gasket/GK3D8.h"
+#include "../EngineModle/FEMModel/Element/Special/Gasket/GasketElements.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/BeamElement.h"
+#include "../EngineModle/FEMModel/Element/Special/SpecialElement.h"
+#include "../EngineModle/FEMModel/Element/Special/Cohesive/CohesiveElement.h"
+#include "../EngineModle/FEMModel/Element/Special/Cohesive/COH3D8.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D4.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D10.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D5.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D6.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8R.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20R.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S8R.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/B33.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS3.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS6.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS8.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE3.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE4.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE6.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE8.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX3.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX4.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX6.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX8.h"
+#include "../EngineModle/FEMModel/Element/Structural/Rod/T2D2.h"
+#include "../EngineModle/FEMModel/Element/Structural/Rod/T2D3.h"
+#include "../EngineModle/FEMModel/Element/Structural/Rod/T3D2.h"
+#include "../EngineModle/FEMModel/Element/Structural/Rod/T3D3.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S3.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S4.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S6.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S8.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/B21.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/B22.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/B31.h"
+#include "../EngineModle/FEMModel/Element/Structural/Beam/B32.h"
+#include "../EngineModle/FEMModel/Element/Special/Cohesive/COH2D4.h"
+#include "../EngineModle/FEMModel/Element/Special/Cohesive/COH2D6.h"
+#include "../EngineModle/FEMModel/Element/Special/Cohesive/COH3D6.h"
+#include "../EngineModle/FEMModel/Element/Special/Connector/CONN3D2.h"
+#include "../EngineModle/FEMModel/Element/Special/Mass/MASS.h"
+#include "../EngineModle/FEMModel/Element/Special/Mass/ROTARYI.h"
+#include "../EngineModle/FEMModel/Element/Special/Spring/SPRING1.h"
+#include "../EngineModle/FEMModel/Element/Special/Spring/SPRING2.h"
+#include "../EngineModle/FEMModel/Element/Special/Spring/SPRINGA.h"
+#include "../EngineModle/FEMModel/Element/Special/Rigid/R3D3.h"
+#include "../EngineModle/FEMModel/Element/Special/Rigid/R3D4.h"
 
 #include <algorithm>
 #include <cctype>
@@ -67,10 +71,56 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
                  int numGaussPoints, bool reducedIntegration)
     : id_(id), type_(std::move(type)), nodeIds_(nodeIds),
       dimension_(dimension), category_(category), vtkType_(vtkType),
-      numGaussPoints_(numGaussPoints), reducedIntegration_(reducedIntegration) {}
+      numGaussPoints_(numGaussPoints), reducedIntegration_(reducedIntegration) {
+    const std::string t = type_;
+    if (t == "T2D2" || t == "T3D2" || t == "B21" || t == "B31" || t == "SPRING1" || t == "SPRING2") geometryShape_ = GeometryShape::Line2;
+    else if (t == "T2D3" || t == "T3D3" || t == "B22" || t == "B32" || t == "B33") geometryShape_ = GeometryShape::Line3;
+    else if (t == "CPS3" || t == "CPE3" || t == "CAX3" || t == "S3") geometryShape_ = GeometryShape::Triangle3;
+    else if (t == "CPS6" || t == "CPE6" || t == "CAX6" || t == "S6" || t == "COH2D6" || t == "COH3D6") geometryShape_ = GeometryShape::Triangle6;
+    else if (t == "CPS4" || t == "CPE4" || t == "CAX4" || t == "S4" || t == "S4R" || t == "COH2D4") geometryShape_ = GeometryShape::Quad4;
+    else if (t == "CPS8" || t == "CPE8" || t == "CAX8" || t == "S8" || t == "S8R") geometryShape_ = GeometryShape::Quad8;
+    else if (t == "C3D4") geometryShape_ = GeometryShape::Tetra4;
+    else if (t == "C3D10") geometryShape_ = GeometryShape::Tetra10;
+    else if (t == "C3D8" || t == "C3D8R") geometryShape_ = GeometryShape::Hex8;
+    else if (t == "C3D20" || t == "C3D20R") geometryShape_ = GeometryShape::Hex20;
+    else if (t == "C3D6" || t == "COH3D6") geometryShape_ = GeometryShape::Wedge6;
+    else if (t == "C3D5") geometryShape_ = GeometryShape::Pyramid5;
+    else if (t == "COH3D8") geometryShape_ = GeometryShape::Hex8;
+}
+
+const char* Element::geometryShapeName() const {
+    switch (geometryShape_) {
+    case GeometryShape::Line2: return "LINE2"; case GeometryShape::Line3: return "LINE3";
+    case GeometryShape::Triangle3: return "TRIANGLE3"; case GeometryShape::Triangle6: return "TRIANGLE6";
+    case GeometryShape::Quad4: return "QUAD4"; case GeometryShape::Quad8: return "QUAD8";
+    case GeometryShape::Quad9: return "QUAD9"; case GeometryShape::Tetra4: return "TETRA4";
+    case GeometryShape::Tetra10: return "TETRA10"; case GeometryShape::Hex8: return "HEX8";
+    case GeometryShape::Hex20: return "HEX20"; case GeometryShape::Wedge6: return "WEDGE6";
+    case GeometryShape::Wedge15: return "WEDGE15"; case GeometryShape::Pyramid5: return "PYRAMID5";
+    default: return "UNKNOWN";
+    }
+}
 
 Element::~Element() {
     for (MaterialPointState* p : integrationPoints_) delete p;
+}
+
+const char* Element::categoryName(Category category) {
+    switch (category) {
+    case Category::Solid: return "Solid";
+    case Category::Structural: return "Structural";
+    case Category::Shell: return "Shell";
+    case Category::Beam: return "Beam";
+    case Category::Cohesive: return "Cohesive";
+    case Category::Thermal: return "Thermal";
+    case Category::Acoustic: return "Acoustic";
+    case Category::Electromagnetic: return "Electromagnetic";
+    case Category::Coupled: return "Coupled";
+    case Category::Gasket: return "Gasket";
+    case Category::Unknown: return "Unknown";
+    case Category::Count: break;
+    }
+    return "Unknown";
 }
 
 std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat) {
@@ -80,6 +130,10 @@ std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Mater
     for (size_t g = 0; g < count; ++g) {
         // 状态类型由材料的多态工厂决定（弹性材料返回 ElasticMaterialPointState）
         std::unique_ptr<MaterialPointState> s = mat.createPointState();
+        if (!s) {
+            integrationPoints_.resize(g);
+            return integrationPoints_;
+        }
         s->setHistorySize(mat.historySize());
         s->setMaterial(&mat);
         s->setOwner(this, static_cast<int>(g));
@@ -225,6 +279,26 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
     if (t == "SPRINGA" && nn == 2) return std::make_unique<SPRINGA>(id, nodeIds);
     if (t == "R3D3" && nn == 3) return std::make_unique<R3D3>(id, nodeIds);
     if (t == "R3D4" && nn == 4) return std::make_unique<R3D4>(id, nodeIds);
+    if (t == "GK3D8" && nn == 8) return std::make_unique<GK3D8>(id, nodeIds);
+    if (t == "GK3D2") return std::make_unique<GK3D2>(id, nodeIds);
+    if (t == "GK3D6") return std::make_unique<GK3D6>(id, nodeIds);
+    if (t == "GK3D6N") return std::make_unique<GK3D6N>(id, nodeIds);
+    if (t == "GK3D8N") return std::make_unique<GK3D8N>(id, nodeIds);
+    if (t == "GK3D12M") return std::make_unique<GK3D12M>(id, nodeIds);
+    if (t == "GK3D12MN") return std::make_unique<GK3D12MN>(id, nodeIds);
+    if (t == "GK3D18") return std::make_unique<GK3D18>(id, nodeIds);
+    if (t == "GK3D18N") return std::make_unique<GK3D18N>(id, nodeIds);
+    if (t == "GK3D6T") return std::make_unique<GK3D6T>(id, nodeIds);
+    if (t == "GK3D6TN") return std::make_unique<GK3D6TN>(id, nodeIds);
+    if (t == "GK3D8T") return std::make_unique<GK3D8T>(id, nodeIds);
+    if (t == "GK3D8TN") return std::make_unique<GK3D8TN>(id, nodeIds);
+    if (t == "GKPE4") return std::make_unique<GKPE4>(id, nodeIds);
+    if (t == "GKPE6") return std::make_unique<GKPE6>(id, nodeIds);
+    if (t == "GKPS4") return std::make_unique<GKPS4>(id, nodeIds);
+    if (t == "GKPS4N") return std::make_unique<GKPS4N>(id, nodeIds);
+    if (t == "GKPS6") return std::make_unique<GKPS6>(id, nodeIds);
+    if (t == "GKPS6N") return std::make_unique<GKPS6N>(id, nodeIds);
+
     if (t == "S4R" || t == "S4") return nullptr;
     if (!t.empty() && t[0] == 'B' && nn >= 2) {
         const Spec sp = specFor(t, nn);
@@ -237,6 +311,36 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
         return std::make_unique<CohesiveElement>(id, t, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
     }
     const Spec sp = specFor(t, nn);
+    if (t.rfind("AC", 0) == 0)
+        return std::make_unique<AcousticElement>(id, t, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t.rfind("DC", 0) == 0 || t.rfind("DCC", 0) == 0)
+        return std::make_unique<ThermalElement>(id, t, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t.rfind("EMC", 0) == 0 || t.rfind("EC", 0) == 0 || t.rfind("FP", 0) == 0)
+        return std::make_unique<ElectromagneticElement>(id, t, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t.find('E') != std::string::npos || t.find('T') != std::string::npos ||
+        t.find('H') != std::string::npos || t.find('P') != std::string::npos)
+        return std::make_unique<CoupledFieldElement>(id, t, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "DC1D2") return std::make_unique<DC1D2>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "DC2D4") return std::make_unique<DC2D4>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "C3D8T") return std::make_unique<C3D8T>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "CAX4RT") return std::make_unique<CAX4RT>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "EMC2D3") return std::make_unique<EMC2D3>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "EMC3D8") return std::make_unique<EMC3D8>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "EC3D8R") return std::make_unique<EC3D8R>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "C3D4E") return std::make_unique<C3D4E>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "C3D8P") return std::make_unique<C3D8P>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "C3D10H") return std::make_unique<C3D10H>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "CPE4H") return std::make_unique<CPE4H>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "AC1D2") return std::make_unique<AC1D2>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "AC3D8") return std::make_unique<AC3D8>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
+    if (t == "ACIN3D8") return std::make_unique<ACIN3D8>(id, nodeIds, sp.dimension, sp.vtkType, sp.numGauss);
     return std::make_unique<GenericElement>(id, t, nodeIds, sp.dimension, sp.category, sp.vtkType, sp.numGauss);
 }
 } // namespace DGFEM
+
+
+
+
+
+
+

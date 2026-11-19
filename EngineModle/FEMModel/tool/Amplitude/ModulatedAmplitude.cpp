@@ -19,3 +19,5 @@ double ModulatedAmplitude::value(double time) const {
 }
 
 } // namespace DGFEM
+
+

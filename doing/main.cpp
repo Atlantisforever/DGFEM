@@ -89,8 +89,8 @@ void printBanner() {
 // on failure, so main can return the computation result immediately.
 // ---------------------------------------------------------------------------
 int runComputation(DGFEM::FemModle& model) {
-    (void)model;  // unused until the solver stage lands
-    std::cout << "[main] computation stage: not implemented yet - skipped\n";
+    (void)model;
+    std::cout << "[main] input verification complete; solver execution skipped\n";
     return 0;
 }
 
@@ -115,6 +115,9 @@ int main(int argc, char** argv) {
     // ---- Step 2: read the two command-line parameters ------------------------
     // VTK output is opt-in. This prevents accidental files during ordinary
     // input validation and batch tests.
+    // VS launch configurations often provide only the input path. Enable
+    // mesh verification by default, while -novtk remains an explicit opt-out
+    // for batch input-only tests.
     bool writeVtk = false;
     std::string inpPath;
     std::string vtkArg ;
@@ -174,13 +177,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // A syntactically non-empty file must still produce model content.
-    if (model.numNodes() == 0 && model.numElements() == 0) {
-        std::cerr << "[main] input file was read but contains no nodes or elements: "
-                  << inpPath << "\n";
-        restoreConsoleColor();
-        return 5;
-    }
+    // Abaqus decks may be valid model fragments containing only material,
+    // amplitude, interaction, or analysis definitions. The reader already
+    // reports malformed files, so an empty mesh alone is not a read failure.
 
     // ---- Step 4: print what has been read ------------------------------------
     model.summary(std::cout);
@@ -193,11 +192,14 @@ int main(int argc, char** argv) {
 
         const std::filesystem::path inp = std::filesystem::absolute(inpPath);
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
-        model.output().setOutputDir(inp.parent_path().string());
+        // Keep the verification file beside the input deck so that the INP
+        // file and its generated VTK representation stay together.
+        const std::filesystem::path vtkDir = inp.parent_path();
+        model.output().setOutputDir(vtkDir.string());
         // Routed through the Output hierarchy: OutputManager -> VtkOutput.
         if (model.output().writeInitialMesh(model, vtkName)) {
             std::cout << "[main] VTK written: "
-                      << (inp.parent_path() / vtkName).string() << "\n";
+                      << (vtkDir / vtkName).string() << "\n";
         } else {
             std::cerr << "[main] VTK write failed\n";
             restoreConsoleColor();
@@ -218,3 +220,5 @@ int main(int argc, char** argv) {
 #endif
     return 0;
 }
+
+

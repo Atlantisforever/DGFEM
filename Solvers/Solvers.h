@@ -6,6 +6,10 @@
 //   StaticSolver   隐式静力求解器（*STATIC）
 //   SolverFactory  由 Step 类型创建求解器
 #include "../Core/Solver.h"
-#include "Explicit/ExplicitSolver.h"
+#include "ExplicitDynamics/ExplicitSolver.h"
 #include "Static/StaticSolver.h"
+#include "Generic/GenericSolver.h"
+#include "Buckle/BuckleSolver.h"
 #include "SolverFactory.h"
+
+

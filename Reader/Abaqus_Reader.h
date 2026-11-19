@@ -38,6 +38,7 @@ private:
         Part* currentPart = nullptr;
         std::string currentMaterial;
         int currentStepIndex = -1;      // 用索引而非指针，避免 vector 扩容导致悬空
+        bool awaitingAnalysis = false;
         std::string currentElset;
     };
 
@@ -45,19 +46,21 @@ private:
 
     void handleHeading(const KeywordRecord& rec, FemModle& model);
     void handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx);
-    void handleNode(const KeywordRecord& rec, FemModle& model);
+    void handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
-    void handleNset(const KeywordRecord& rec, FemModle& model);
-    void handleElset(const KeywordRecord& rec, FemModle& model);
+    void handleNset(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleElset(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleHyperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleSolidSection(const KeywordRecord& rec, FemModle& model);
     void handleShellSection(const KeywordRecord& rec, FemModle& model);
     void handleBeamSection(const KeywordRecord& rec, FemModle& model);
+    void handleGasketSection(const KeywordRecord& rec, FemModle& model);
     void handleOrientation(const KeywordRecord& rec, FemModle& model);
     void handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -70,9 +73,11 @@ private:
     void handleStep(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleStatic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleGenericAnalysis(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNodeOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleEnergyOutput(const KeywordRecord& rec, FemModle& model, Context& ctx);
 
     // BC/载荷归属：*STEP 块内出现时挂到当前 Step（Abaqus 组织逻辑），
     // *STEP 之前出现时保留在模型级（初始条件/模型级边界）。
@@ -83,3 +88,5 @@ private:
 };
 
 } // namespace DGFEM
+
+

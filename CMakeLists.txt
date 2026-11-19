@@ -44,60 +44,93 @@ add_executable(DGFEM
     EngineModle/FEMModel/Materials/MaterialType/DamageMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/UserMaterial.cpp
     Core/MaterialPointState.cpp
-    "EngineModle/FEMModel/Element/Solid/2D/CPS4.cpp"
-    EngineModle/FEMModel/Element/Structure/Shell/ShellElement.cpp
-    EngineModle/FEMModel/Element/Structure/Shell/S4R.cpp
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS4.cpp"
+    EngineModle/FEMModel/Element/Structural/Shell/ShellElement.cpp
+    EngineModle/FEMModel/Element/Structural/Shell/S4R.cpp
+    EngineModle/FEMModel/Element/Thermal/DC1D2.cpp
+    EngineModle/FEMModel/Element/Thermal/DC2D4.cpp
+    EngineModle/FEMModel/Element/Thermal/C3D8T.cpp
+    EngineModle/FEMModel/Element/Thermal/CAX4RT.cpp
+    EngineModle/FEMModel/Element/Electromagnetic/EMC2D3.cpp
+    EngineModle/FEMModel/Element/Electromagnetic/EMC3D8.cpp
+    EngineModle/FEMModel/Element/Electromagnetic/EC3D8R.cpp
+    EngineModle/FEMModel/Element/CoupledField/C3D4E.cpp
+    EngineModle/FEMModel/Element/CoupledField/C3D8P.cpp
+    EngineModle/FEMModel/Element/CoupledField/C3D10H.cpp
+    EngineModle/FEMModel/Element/CoupledField/CPE4H.cpp
+    EngineModle/FEMModel/Element/Acoustic/AC1D2.cpp
+    EngineModle/FEMModel/Element/Acoustic/AC3D8.cpp
+    EngineModle/FEMModel/Element/Acoustic/ACIN3D8.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D8.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D2.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D6.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D6N.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D8N.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D12M.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D12MN.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D18.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D18N.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D6T.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D6TN.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D8T.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GK3D8TN.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPE4.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPE6.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPS4.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPS4N.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPS6.cpp
+    EngineModle/FEMModel/Element/Special/Gasket/GKPS6N.cpp
     EngineModle/FEMModel/Element/Generic/GenericElement.cpp
-    "EngineModle/FEMModel/Element/Solid/2D/CPS3.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPS6.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPS8.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPE3.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPE4.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPE6.cpp"
-    "EngineModle/FEMModel/Element/Solid/2D/CPE8.cpp"
-    "EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX3.cpp"
-    "EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX4.cpp"
-    "EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX6.cpp"
-    "EngineModle/FEMModel/Element/Solid/Axisymmetric/CAX8.cpp"
-    "EngineModle/FEMModel/Element/Structure/Rod/T2D2.cpp"
-    "EngineModle/FEMModel/Element/Structure/Rod/T2D3.cpp"
-    "EngineModle/FEMModel/Element/Structure/Rod/T3D2.cpp"
-    "EngineModle/FEMModel/Element/Structure/Rod/T3D3.cpp"
-    "EngineModle/FEMModel/Element/Structure/Shell/S3.cpp"
-    "EngineModle/FEMModel/Element/Structure/Shell/S4.cpp"
-    "EngineModle/FEMModel/Element/Structure/Shell/S6.cpp"
-    "EngineModle/FEMModel/Element/Structure/Shell/S8.cpp"
-    "EngineModle/FEMModel/Element/Structure/Beam/B21.cpp"
-    "EngineModle/FEMModel/Element/Structure/Beam/B22.cpp"
-    "EngineModle/FEMModel/Element/Structure/Beam/B31.cpp"
-    "EngineModle/FEMModel/Element/Structure/Beam/B32.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/COH2D4.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/COH2D6.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/COH3D6.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/CONN3D2.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/MASS.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/ROTARYI.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/SPRING1.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/SPRING2.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/SPRINGA.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/R3D3.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/R3D4.cpp"
-    "EngineModle/FEMModel/Element/Structure/Rod/RodElement.cpp"
-    EngineModle/FEMModel/Element/Structure/Beam/BeamElement.cpp
-    "EngineModle/FEMModel/Element/SpecialElement/SpecialElement.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/CohesiveElement.cpp"
-    "EngineModle/FEMModel/Element/SpecialElement/COH3D8.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D4.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D10.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/Solid3DElement.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D5.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D6.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D8.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D8R.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D20.cpp"
-    "EngineModle/FEMModel/Element/Solid/3D/C3D20R.cpp"
-    "EngineModle/FEMModel/Element/Structure/Shell/S8R.cpp"
-    "EngineModle/FEMModel/Element/Structure/Beam/B33.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS3.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS6.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS8.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE3.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE4.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE6.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPE8.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX3.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX4.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX6.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/Axisymmetric/CAX8.cpp"
+    "EngineModle/FEMModel/Element/Structural/Rod/T2D2.cpp"
+    "EngineModle/FEMModel/Element/Structural/Rod/T2D3.cpp"
+    "EngineModle/FEMModel/Element/Structural/Rod/T3D2.cpp"
+    "EngineModle/FEMModel/Element/Structural/Rod/T3D3.cpp"
+    "EngineModle/FEMModel/Element/Structural/Shell/S3.cpp"
+    "EngineModle/FEMModel/Element/Structural/Shell/S4.cpp"
+    "EngineModle/FEMModel/Element/Structural/Shell/S6.cpp"
+    "EngineModle/FEMModel/Element/Structural/Shell/S8.cpp"
+    "EngineModle/FEMModel/Element/Structural/Beam/B21.cpp"
+    "EngineModle/FEMModel/Element/Structural/Beam/B22.cpp"
+    "EngineModle/FEMModel/Element/Structural/Beam/B31.cpp"
+    "EngineModle/FEMModel/Element/Structural/Beam/B32.cpp"
+    "EngineModle/FEMModel/Element/Special/Cohesive/COH2D4.cpp"
+    "EngineModle/FEMModel/Element/Special/Cohesive/COH2D6.cpp"
+    "EngineModle/FEMModel/Element/Special/Cohesive/COH3D6.cpp"
+    "EngineModle/FEMModel/Element/Special/Connector/CONN3D2.cpp"
+    "EngineModle/FEMModel/Element/Special/Mass/MASS.cpp"
+    "EngineModle/FEMModel/Element/Special/Mass/ROTARYI.cpp"
+    "EngineModle/FEMModel/Element/Special/Spring/SPRING1.cpp"
+    "EngineModle/FEMModel/Element/Special/Spring/SPRING2.cpp"
+    "EngineModle/FEMModel/Element/Special/Spring/SPRINGA.cpp"
+    "EngineModle/FEMModel/Element/Special/Rigid/R3D3.cpp"
+    "EngineModle/FEMModel/Element/Special/Rigid/R3D4.cpp"
+    "EngineModle/FEMModel/Element/Structural/Rod/RodElement.cpp"
+    EngineModle/FEMModel/Element/Structural/Beam/BeamElement.cpp
+    "EngineModle/FEMModel/Element/Special/SpecialElement.cpp"
+    "EngineModle/FEMModel/Element/Special/Cohesive/CohesiveElement.cpp"
+    "EngineModle/FEMModel/Element/Special/Cohesive/COH3D8.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D4.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D10.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/Solid3DElement.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D5.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D6.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8R.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20R.cpp"
+    "EngineModle/FEMModel/Element/Structural/Shell/S8R.cpp"
+    "EngineModle/FEMModel/Element/Structural/Beam/B33.cpp"
 
     EngineModle/FEMModel/Boundary/BoundaryCondition.cpp
     EngineModle/FEMModel/Boundary/Load.cpp
@@ -105,8 +138,20 @@ add_executable(DGFEM
     Output/VtkOutput.cpp
     Output/AbaqusOutput.cpp
     Output/OutputManager.cpp
-    Solvers/Explicit/ExplicitSolver.cpp
+    Solvers/ExplicitDynamics/ExplicitSolver.cpp
     Solvers/Static/StaticSolver.cpp
+    Solvers/Generic/GenericSolver.cpp
+    Solvers/Buckle/BuckleSolver.cpp
+    Solvers/SteadyStateDynamics/SteadyStateDynamicsSolver.cpp
+    Solvers/Visco/ViscoSolver.cpp
+    Solvers/Soils/SoilsSolver.cpp
+    Solvers/Electromagnetic/ElectromagneticSolver.cpp
+    Solvers/Magnetostatic/MagnetostaticSolver.cpp
+    Solvers/Geostatic/GeostaticSolver.cpp
+    Solvers/HeatTransfer/HeatTransferSolver.cpp
+    Solvers/Frequency/FrequencySolver.cpp
+    Solvers/CoupledTemperatureDisplacement/CoupledTemperatureDisplacementSolver.cpp
+    Solvers/CoupledThermalElectrical/CoupledThermalElectricalSolver.cpp
     Solvers/SolverFactory.cpp
     Reader/Abaqus_Reader.cpp
     Reader/Reader.cpp
@@ -119,9 +164,17 @@ target_include_directories(DGFEM PRIVATE
     EngineModle/FEMModel
     EngineModle/FEMModel/AdaptiveMesh
     EngineModle/FEMModel/Boundary
-    EngineModle/FEMModel/Element/Solid
+    EngineModle/FEMModel/Element/Continuum/Solid
     EngineModle/FEMModel/Materials/MaterialType
     EngineModle/FEMModel/section
     EngineModle/FEMModel/tool/set
     EngineModle/FEMModel/tool/Amplitude
 )
+
+
+
+
+
+
+
+

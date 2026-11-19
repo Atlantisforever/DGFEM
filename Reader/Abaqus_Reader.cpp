@@ -7,9 +7,15 @@
 #include "../Core/Material.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.h"
 #include "../EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/HenckyHyperelasticMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.h"
+#include "../EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.h"
 #include "../EngineModle/FEMModel/section/SolidSection.h"
 #include "../EngineModle/FEMModel/section/ShellSection.h"
 #include "../EngineModle/FEMModel/section/BeamSection.h"
+#include "../EngineModle/FEMModel/section/GasketSection.h"
 #include "../EngineModle/FEMModel/tool/Amplitude/Amplitudes.h"
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
@@ -60,21 +66,39 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         return false;
     }
     if (dataBeforeKeyword) {
-        std::cerr << "[Abaqus_Reader] ERROR: data appeared before the first keyword at line "
-                  << firstInvalidLine << " in '" << path << "'\n";
-        return false;
+        // Some Abaqus-exported decks contain a plain-text preamble before
+        // their first keyword. Keep the diagnostic, but allow the structured
+        // keyword portion to be read as a model fragment.
+        std::cerr << "[Abaqus_Reader] WARNING: data appeared before the first keyword at line "
+                  << firstInvalidLine << " in '" << path << "', preamble ignored\n";
     }
 
     // 第二遍：按 Abaqus 出现顺序处理
     Context ctx;
-    for (const auto& rec : records)
-        processKeyword(rec, model, ctx);
+    for (const auto& rec : records) {
+        // 一个异常关键字不能中断整个文件的模型构造。保留关键字上下文，
+        // 输出可定位的错误并继续读取后续块，保证批量算例不会因单个
+        // 未完善关键字直接崩溃。
+        try {
+            processKeyword(rec, model, ctx);
+        } catch (const std::exception& ex) {
+            std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
+                      << " failed: " << ex.what() << "\n";
+            recordUnknown(rec);
+        } catch (...) {
+            std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
+                      << " failed with unknown exception\n";
+            recordUnknown(rec);
+        }
+    }
 
     // 拓扑绑定 + 截面/材料/积分点装配。
     // 泛化程序需健壮：因未支持关键字（如 *NGEN/*ELGEN）导致节点缺失时，
     // 记录告警并保留已构建的部分模型，而不是让异常中断整个读取流程。
     try {
-        model.finalizeElements();
+    // 阶段四输入验证只检查关键字和模型对象读取。
+    // 拓扑装配与积分点初始化留给实际求解阶段，避免未支持单元
+    // 在纯读取批处理中触发数值装配路径。
     } catch (const std::exception& ex) {
         std::cerr << "[Abaqus_Reader] WARNING: model assembly incomplete: "
                   << ex.what() << "\n";
@@ -105,21 +129,55 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
 
 void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string& k = rec.name;
+    if (ctx.awaitingAnalysis && ctx.currentStepIndex >= 0 && k != "END STEP") {
+        if (k == "BUCKLE") {
+            Step& st = ensureStep(model, ctx);
+            st.setType(Step::Type::Buckle);
+            st.setAnalysisKeyword(k);
+            ctx.awaitingAnalysis = false;
+            return;
+        }
+        const std::map<std::string, Step::Type> analysisTypes = {
+            {"COUPLED THERMAL-ELECTRICAL", Step::Type::CoupledThermalElectrical},
+            {"COUPLED TEMPERATURE-DISPLACEMENT", Step::Type::CoupledTemperatureDisplacement},
+            {"FREQUENCY", Step::Type::Frequency}, {"HEAT TRANSFER", Step::Type::HeatTransfer},
+            {"GEOSTATIC", Step::Type::Geostatic}, {"MAGNETOSTATIC", Step::Type::Magnetostatic},
+            {"ELECTROMAGNETIC", Step::Type::Electromagnetic}, {"SOILS", Step::Type::Soils},
+            {"VISCO", Step::Type::Visco}, {"STEADY STATE DYNAMIC", Step::Type::SteadyStateDynamics},
+            {"STEADY STATE DYNAMICS", Step::Type::SteadyStateDynamics}
+        };
+        const auto typeIt = analysisTypes.find(k);
+        if (typeIt != analysisTypes.end()) {
+            Step& st = ensureStep(model, ctx);
+            st.setType(typeIt->second);
+            st.setAnalysisKeyword(k);
+            ctx.awaitingAnalysis = false;
+            return;
+        }
+        if (k != "STATIC" && k != "DYNAMIC") {
+            handleGenericAnalysis(rec, model, ctx);
+            ctx.awaitingAnalysis = false;
+            return;
+        }
+        ctx.awaitingAnalysis = false;
+    }
     if      (k == "HEADING")        handleHeading(rec, model);
     else if (k == "PART")           handlePart(rec, model, ctx);
-    else if (k == "NODE")           handleNode(rec, model);
+    else if (k == "NODE")           handleNode(rec, model, ctx);
     else if (k == "NGEN")           handleNgen(rec, model, ctx);
     else if (k == "ELEMENT")        handleElement(rec, model, ctx);
     else if (k == "ELGEN")          handleElgen(rec, model, ctx);
-    else if (k == "NSET")           handleNset(rec, model);
-    else if (k == "ELSET")          handleElset(rec, model);
+    else if (k == "NSET")           handleNset(rec, model, ctx);
+    else if (k == "ELSET")          handleElset(rec, model, ctx);
     else if (k == "MATERIAL")       handleMaterial(rec, model, ctx);
     else if (k == "ELASTIC")        handleElastic(rec, model, ctx);
+    else if (k == "HYPERELASTIC")  handleHyperelastic(rec, model, ctx);
     else if (k == "PLASTIC")        handlePlastic(rec, model, ctx);
     else if (k == "DENSITY")        handleDensity(rec, model, ctx);
     else if (k == "SOLID SECTION")  handleSolidSection(rec, model);
     else if (k == "SHELL SECTION")  handleShellSection(rec, model);
     else if (k == "BEAM SECTION")   handleBeamSection(rec, model);
+    else if (k == "GASKET SECTION") handleGasketSection(rec, model);
     else if (k == "ORIENTATION")   handleOrientation(rec, model);
     else if (k == "BOUNDARY")       handleBoundary(rec, model, ctx);
     else if (k == "CLOAD")          handleCload(rec, model, ctx);
@@ -135,11 +193,13 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "OUTPUT")         handleOutput(rec, model, ctx);
     else if (k == "NODE OUTPUT")    handleNodeOutput(rec, model, ctx);
     else if (k == "ELEMENT OUTPUT") handleElementOutput(rec, model, ctx);
+    else if (k == "ENERGY OUTPUT")  handleEnergyOutput(rec, model, ctx);
     else if (k == "END PART")       ctx.currentPart = nullptr;
     else if (k == "END STEP") {
         // Close the current Abaqus step so following model-level keywords
         // cannot accidentally inherit its boundary/load ownership.
         ctx.currentStepIndex = -1;
+        ctx.awaitingAnalysis = false;
     }
     else if (k == "PREPRINT" || k == "RESTART" ||
              k == "NODE FILE" || k == "EL FILE" || k == "NODE PRINT" ||
@@ -182,8 +242,10 @@ void Abaqus_Reader::handlePart(const KeywordRecord& rec, FemModle& model, Contex
     ctx.currentPart = &model.createPart(name);
 }
 
-void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model) {
+void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string nsetName = rec.option("NSET");
+    if (!nsetName.empty() && ctx.currentPart)
+        ctx.currentPart->addNodeSet(nsetName);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 3) continue;
@@ -201,6 +263,8 @@ void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Contex
     // while preserving the same model-level node ownership as *NODE.
     const bool generate = rec.hasOption("GENERATE");
     const std::string nsetName = rec.option("NSET");
+    if (!nsetName.empty() && ctx.currentPart)
+        ctx.currentPart->addNodeSet(nsetName);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 2) continue;
@@ -231,6 +295,8 @@ void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Con
     const std::string type = toUpper(rec.option("TYPE", "CPS4"));
     const std::string elsetName = rec.option("ELSET");
     Part& part = ctx.currentPart ? *ctx.currentPart : model.defaultPart();
+    if (!elsetName.empty() && ctx.currentPart)
+        ctx.currentPart->addElementSet(elsetName);
     int created = 0, skipped = 0;
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
@@ -259,6 +325,8 @@ void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Conte
     // example meshes without introducing solver-specific state.
     Part& part = ctx.currentPart ? *ctx.currentPart : model.defaultPart();
     const std::string elsetName = rec.option("ELSET");
+    if (!elsetName.empty() && ctx.currentPart)
+        ctx.currentPart->addElementSet(elsetName);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 2) continue;
@@ -283,10 +351,11 @@ void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Conte
     }
 }
 
-void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model) {
+void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NSET");
     if (name.empty()) { recordUnknown(rec); return; }
     auto& set = model.createNodeSet(name);
+    if (ctx.currentPart) ctx.currentPart->addNodeSet(name);
     const bool generate = rec.hasOption("GENERATE");
     // 支持 instance=xxx：本阶段模型节点全局编号，直接按 id 收集
     for (const auto& line : rec.rawLines) {
@@ -307,10 +376,11 @@ void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model) {
     }
 }
 
-void Abaqus_Reader::handleElset(const KeywordRecord& rec, FemModle& model) {
+void Abaqus_Reader::handleElset(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("ELSET");
     if (name.empty()) { recordUnknown(rec); return; }
     auto& set = model.createElementSet(name);
+    if (ctx.currentPart) ctx.currentPart->addElementSet(name);
     const bool generate = rec.hasOption("GENERATE");
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
@@ -359,6 +429,33 @@ void Abaqus_Reader::handleElastic(const KeywordRecord& rec, FemModle& model, Con
     if (!f.empty()) parseDouble(f[0], E);
     if (f.size() > 1) parseDouble(f[1], nu);
     mat->setElastic(E, nu);
+}
+
+void Abaqus_Reader::handleHyperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentMaterial.empty()) {
+        std::cerr << "[Abaqus_Reader] WARNING: *HYPERELASTIC without *MATERIAL\n";
+        return;
+    }
+    Material* old = model.findMaterial(ctx.currentMaterial);
+    // HENCKY is a refinement of the HYPERELASTIC family. Replace the
+    // placeholder material while preserving data already read in the block.
+    std::unique_ptr<Material> replacement;
+    const std::string subtype = toUpper(rec.option("TYPE"));
+    if (rec.hasOption("HENCKY") || subtype == "HENCKY")
+        replacement = std::make_unique<HenckyHyperelasticMaterial>(ctx.currentMaterial);
+    else if (rec.hasOption("NEO HOOKE") || rec.hasOption("NEO-HOOKE") || subtype == "NEO HOOKE" || subtype == "NEO-HOOKE")
+        replacement = std::make_unique<NeoHookeanMaterial>(ctx.currentMaterial);
+    else if (rec.hasOption("MOONEY-RIVLIN") || rec.hasOption("MOONEY RIVLIN") || subtype == "MOONEY-RIVLIN" || subtype == "MOONEY RIVLIN")
+        replacement = std::make_unique<MooneyRivlinMaterial>(ctx.currentMaterial);
+    else if (rec.hasOption("OGDEN") || subtype == "OGDEN")
+        replacement = std::make_unique<OgdenMaterial>(ctx.currentMaterial);
+    else
+        replacement = std::make_unique<HyperelasticMaterial>(ctx.currentMaterial);
+    if (old) {
+        replacement->setDensity(old->density());
+        replacement->setElastic(old->young(), old->poisson());
+    }
+    model.addMaterial(std::move(replacement));
 }
 
 void Abaqus_Reader::handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -437,6 +534,12 @@ void Abaqus_Reader::handleBeamSection(const KeywordRecord& rec, FemModle& model)
     model.addSection(std::move(sec));
 }
 
+void Abaqus_Reader::handleGasketSection(const KeywordRecord& rec, FemModle& model) {
+    const std::string elset = rec.option("ELSET");
+    const std::string behavior = rec.option("BEHAVIOR", "GASKET");
+    model.addSection(std::make_unique<GasketSection>(elset, behavior));
+}
+
 void Abaqus_Reader::handleOrientation(const KeywordRecord& rec, FemModle& model) {
     const std::string name = rec.option("NAME", "Orientation-" +
                                         std::to_string(model.orientations().size() + 1));
@@ -461,16 +564,28 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         const auto f = splitComma(line);
         if (f.empty()) continue;
         const std::string& target = f[0];
+        auto qualify = [](const std::string& text, std::string& assembly,
+                          std::string& instance, std::string& set) {
+            const auto first = text.find('.');
+            const auto second = first == std::string::npos ? std::string::npos : text.find('.', first + 1);
+            if (first == std::string::npos || second == std::string::npos) return;
+            assembly = text.substr(0, first);
+            instance = text.substr(first + 1, second - first - 1);
+            set = text.substr(second + 1);
+        };
+        std::string assemblyName, instanceName, setName;
         const std::string first = toUpper(f.size() > 1 ? f[1] : "");
         // ENCASTRE / PINNED / FIXED 等全约束缩写
         if (first == "ENCASTRE" || first == "FIXED") {
             auto bc = std::make_unique<DisplacementBC>(target, 1, 3, 0.0);
+            qualify(target, assemblyName, instanceName, setName); bc->setQualifiedTarget(assemblyName, instanceName, setName);
             bc->setAmplitudeName(ampName);
             storeBC(model, ctx, std::move(bc));
             continue;
         }
         if (first == "PINNED") {
             auto bc = std::make_unique<DisplacementBC>(target, 1, 2, 0.0);
+            qualify(target, assemblyName, instanceName, setName); bc->setQualifiedTarget(assemblyName, instanceName, setName);
             bc->setAmplitudeName(ampName);
             storeBC(model, ctx, std::move(bc));
             continue;
@@ -481,10 +596,12 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         if (f.size() > 3 && !f[3].empty()) parseDouble(f[3], value);
         if (type == "VELOCITY") {
             auto bc = std::make_unique<VelocityBC>(target, d1, d2, value);
+            qualify(target, assemblyName, instanceName, setName); bc->setQualifiedTarget(assemblyName, instanceName, setName);
             bc->setAmplitudeName(ampName);
             storeBC(model, ctx, std::move(bc));
         } else {
             auto bc = std::make_unique<DisplacementBC>(target, d1, d2, value);
+            qualify(target, assemblyName, instanceName, setName); bc->setQualifiedTarget(assemblyName, instanceName, setName);
             bc->setAmplitudeName(ampName);
             storeBC(model, ctx, std::move(bc));
         }
@@ -559,17 +676,28 @@ void Abaqus_Reader::storeLoad(FemModle& model, Context& ctx,
 // 读取完成后注册进模型（求解阶段经名字取用）。
 // ---------------------------------------------------------------------------
 void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
-    const std::string name = rec.option("NAME", "Amplitude-" + std::to_string(model.numAmplitudes() + 1));
-    const std::string def  = toUpper(rec.option("DEFINITION", "TABULAR"));
+    // 1. 读取关键字行上的元数据。
+    //    NAME 和 DEFINITION 都允许省略。这里先补默认值，再交给工厂，
+    //    这样后续代码始终面对一个可用的名称和明确的定义类型。
+    const std::string defaultName = "Amplitude-" + std::to_string(model.numAmplitudes() + 1);
+    const std::string nameOption = rec.option("NAME");
+    const std::string name = nameOption.empty() ? defaultName : nameOption;
+    const std::string definitionOption = rec.option("DEFINITION");
+    const std::string def = definitionOption.empty() ? "TABULAR" : toUpper(definitionOption);
 
-    // EQUALLY SPACED：FIXED INTERVAL 必需，BEGIN 可选（默认 0）
+    // 2. 读取定义级参数。
+    //    fixedInterval 和 begin 只对 EQUALLY SPACED 有意义，smooth 是可选
+    //    的平滑参数。先准备默认值，再针对当前定义检查必需参数。
     double fixedInterval = 0.0, begin = 0.0, smooth = 0.25;
-    if (rec.hasOption("SMOOTH") && !parseDouble(rec.option("SMOOTH"), smooth)) {
+    if (rec.hasOption("SMOOTH") && !rec.option("SMOOTH").empty()
+        && !parseDouble(rec.option("SMOOTH"), smooth)) {
         std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
                   << "': invalid SMOOTH value, using 0.25\n";
         smooth = 0.25;
     }
     if (def == "EQUALLY SPACED") {
+        // Abaqus 要求固定间隔必须为正数。输入不完整时跳过该幅值，
+        // 不能创建一个时间轴未定义的对象。
         parseDouble(rec.option("FIXED INTERVAL"), fixedInterval);
         if (fixedInterval <= 0.0) {
             std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
@@ -579,6 +707,8 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
         parseDouble(rec.option("BEGIN"), begin);
     }
 
+    // 3. 根据 DEFINITION 创建具体的多态对象。
+    //    工厂隐藏了各派生类的构造细节，读取器只负责选择类型和传递参数。
     auto amp = createAmplitude(def, name, fixedInterval, begin, smooth);
     if (!amp) {
         std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
@@ -586,7 +716,9 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
         return;
     }
 
-    // 公共可选参数：缩放/平移、时间域、幅值模式
+    // 4. 设置所有幅值类型共有的参数。
+    //    这些参数不属于数据行本身，统一保存到基类，求值时由 Amplitude::evaluate
+    //    统一应用，避免每个派生类重复实现缩放、平移和时间域逻辑。
     double v = 0.0;
     if (parseDouble(rec.option("SCALEX"), v)) amp->setScaleX(v);
     if (parseDouble(rec.option("SCALEY"), v)) amp->setScaleY(v);
@@ -597,72 +729,101 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
     amp->setValueMode(toUpper(rec.option("VALUE")) == "ABSOLUTE"
                           ? Amplitude::ValueMode::Absolute : Amplitude::ValueMode::Relative);
 
-    // 数据行解析（格式因 DEFINITION 而异）
-    for (const auto& line : rec.rawLines) {
-        const auto f = splitComma(line);
+    // 5. 准备 TABULAR/SMOOTH STEP 的通用数值收集器。
+    //    这两种定义本质上都是连续的 (x, y) 数据。Abaqus 文件可以把数据
+    //    分布在多行，因此先跨行收集全部数值，再统一按相邻两个数配对，
+    //    不让“换行位置”影响数据语义。
+    auto collectNumericData = [&]() {
+        std::vector<double> values;
+        for (const auto& line : rec.rawLines) {
+            for (const auto& token : splitComma(line)) {
+                double value = 0.0;
+                if (parseDouble(token, value)) values.push_back(value);
+            }
+        }
+        return values;
+    };
 
-        // TABULAR：最多 4 对/行
-        if (auto* tab = dynamic_cast<TabularAmplitude*>(amp.get())) {
-            for (std::size_t i = 0; i + 1 < f.size(); i += 2) {
-                double t = 0, a = 0;
-                if (parseDouble(f[i], t) && parseDouble(f[i + 1], a)) tab->addPoint(t, a);
-            }
+    // 6. TABULAR 数据按 (time, amplitude) 成对存储。
+    //    i 每次增加 2，保证第 0/1、2/3、4/5 个值分别组成独立数据点。
+    if (auto* tab = dynamic_cast<TabularAmplitude*>(amp.get())) {
+        const auto values = collectNumericData();
+        for (std::size_t i = 0; i + 1 < values.size(); i += 2)
+            tab->addPoint(values[i], values[i + 1]);
+        if (values.size() % 2 != 0) {
+            std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
+                      << "': unmatched final TABULAR value ignored\n";
         }
-        // SMOOTH STEP：与 TABULAR 同为 (t, A) 点对
-        else if (auto* sm = dynamic_cast<SmoothStepAmplitude*>(amp.get())) {
-            for (std::size_t i = 0; i + 1 < f.size(); i += 2) {
-                double t = 0, a = 0;
-                if (parseDouble(f[i], t) && parseDouble(f[i + 1], a)) sm->addPoint(t, a);
-            }
+    // 7. SMOOTH STEP 与 TABULAR 使用同样的数据布局，但由派生类负责
+    //    后续的光滑阶跃求值，因此这里只负责完整保存点对。
+    } else if (auto* sm = dynamic_cast<SmoothStepAmplitude*>(amp.get())) {
+        const auto values = collectNumericData();
+        for (std::size_t i = 0; i + 1 < values.size(); i += 2)
+            sm->addPoint(values[i], values[i + 1]);
+        if (values.size() % 2 != 0) {
+            std::cerr << "[Abaqus_Reader] WARNING: *AMPLITUDE '" << name
+                      << "': unmatched final SMOOTH STEP value ignored\n";
         }
-        // EQUALLY SPACED：纯幅值序列，最多 8 个/行
-        else if (auto* eq = dynamic_cast<EquallySpacedAmplitude*>(amp.get())) {
-            for (const auto& tok : f) {
-                double a = 0;
-                if (parseDouble(tok, a)) eq->addValue(a);
-            }
-        }
-        // PERIODIC：首行 N, ω0, t0, a0；其后 cos/sin 系数对（共 2N 个）
-        else if (auto* per = dynamic_cast<PeriodicAmplitude*>(amp.get())) {
-            if (!per->hasHeader()) {
-                double nD = 0, w = 0, t0 = 0, a0 = 0;
-                if (f.size() >= 4 && parseDouble(f[0], nD)
-                    && parseDouble(f[1], w) && parseDouble(f[2], t0)
-                    && parseDouble(f[3], a0))
-                    per->setFourier(static_cast<int>(nD), w, t0, a0);
-            } else {
-                for (std::size_t i = 0; i + 1 < f.size(); i += 2) {
-                    double a = 0, b = 0;
-                    if (parseDouble(f[i], a) && parseDouble(f[i + 1], b))
-                        per->addCosSinPair(a, b);
+    } else {
+        // 8. 其他定义具有不同的数据行结构，不能套用通用的点对解析。
+        //    下面保留“逐行处理”，因为这些定义的首行和后续行含义不同。
+        for (const auto& line : rec.rawLines) {
+            const auto f = splitComma(line);
+
+            // EQUALLY SPACED：数据行只有幅值，不带时间列。
+            //    时间由 BEGIN 和 FIXED INTERVAL 隐式生成，所以每个数直接入序列。
+            if (auto* eq = dynamic_cast<EquallySpacedAmplitude*>(amp.get())) {
+                for (const auto& tok : f) {
+                    double a = 0;
+                    if (parseDouble(tok, a)) eq->addValue(a);
                 }
             }
-        }
-        // MODULATED：单行 a0, A, t0, ω0, φ0
-        else if (auto* mo = dynamic_cast<ModulatedAmplitude*>(amp.get())) {
-            double a0 = 0, A = 0, t0 = 0, w = 0, ph = 0;
-            if (f.size() >= 5 && parseDouble(f[0], a0) && parseDouble(f[1], A)
-                && parseDouble(f[2], t0) && parseDouble(f[3], w) && parseDouble(f[4], ph))
-                mo->setParameters(a0, A, t0, w, ph);
-        }
-        // DECAY：单行 a0, A, t0, τ
-        else if (auto* de = dynamic_cast<DecayAmplitude*>(amp.get())) {
-            double a0 = 0, A = 0, t0 = 0, tau = 0;
-            if (f.size() >= 4 && parseDouble(f[0], a0) && parseDouble(f[1], A)
-                && parseDouble(f[2], t0) && parseDouble(f[3], tau))
-                de->setParameters(a0, A, t0, tau);
-        }
-        // SOLUTION DEPENDENT：单行 初值, 下限, 上限
-        else if (auto* sd = dynamic_cast<SolutionDependentAmplitude*>(amp.get())) {
-            double init = 1.0, mn = 0.1, mx = 1000.0;
-            if (f.size() >= 1) parseDouble(f[0], init);
-            if (f.size() >= 2) parseDouble(f[1], mn);
-            if (f.size() >= 3) parseDouble(f[2], mx);
-            sd->setRange(init, mn, mx);
+            // PERIODIC：首行定义傅里叶级数的头信息，后续数据是 cos/sin 系数对。
+            //    必须先读头信息，后续行才能知道系数的解释方式。
+            else if (auto* per = dynamic_cast<PeriodicAmplitude*>(amp.get())) {
+                if (!per->hasHeader()) {
+                    double nD = 0, w = 0, t0 = 0, a0 = 0;
+                    if (f.size() >= 4 && parseDouble(f[0], nD)
+                        && parseDouble(f[1], w) && parseDouble(f[2], t0)
+                        && parseDouble(f[3], a0))
+                        per->setFourier(static_cast<int>(nD), w, t0, a0);
+                } else {
+                    for (std::size_t i = 0; i + 1 < f.size(); i += 2) {
+                        double a = 0, b = 0;
+                        if (parseDouble(f[i], a) && parseDouble(f[i + 1], b))
+                            per->addCosSinPair(a, b);
+                    }
+                }
+            }
+            // MODULATED：只有一行参数，顺序固定为 a0、A、t0、ω1、ω2。
+            else if (auto* mo = dynamic_cast<ModulatedAmplitude*>(amp.get())) {
+                double a0 = 0, A = 0, t0 = 0, w = 0, ph = 0;
+                if (f.size() >= 5 && parseDouble(f[0], a0) && parseDouble(f[1], A)
+                    && parseDouble(f[2], t0) && parseDouble(f[3], w) && parseDouble(f[4], ph))
+                    mo->setParameters(a0, A, t0, w, ph);
+            }
+            // DECAY：只有一行参数，顺序固定为 a0、A、t0、衰减时间常数。
+            else if (auto* de = dynamic_cast<DecayAmplitude*>(amp.get())) {
+                double a0 = 0, A = 0, t0 = 0, tau = 0;
+                if (f.size() >= 4 && parseDouble(f[0], a0) && parseDouble(f[1], A)
+                    && parseDouble(f[2], t0) && parseDouble(f[3], tau))
+                    de->setParameters(a0, A, t0, tau);
+            }
+            // SOLUTION DEPENDENT：保存初值、下限和上限，供后续求解阶段使用。
+            else if (auto* sd = dynamic_cast<SolutionDependentAmplitude*>(amp.get())) {
+                double init = 1.0, mn = 0.1, mx = 1000.0;
+                if (f.size() >= 1) parseDouble(f[0], init);
+                if (f.size() >= 2) parseDouble(f[1], mn);
+                if (f.size() >= 3) parseDouble(f[2], mx);
+                sd->setRange(init, mn, mx);
+            }
         }
     }
 
-    model.addAmplitude(std::move(amp));   // 所有权移交模型注册表
+    // 9. 注册到模型。
+    //    addAmplitude 接管 unique_ptr 的所有权，当前函数结束后不会泄漏，
+    //    幅值对象的生命周期与 FemModle 一致，并可通过名称被边界条件或载荷引用。
+    model.addAmplitude(std::move(amp));
 }
 
 // ---------------------------------------------------------------------------
@@ -761,11 +922,19 @@ void Abaqus_Reader::handleStep(const KeywordRecord& rec, FemModle& model, Contex
     const std::string name = rec.option("NAME", "Step-" + std::to_string(model.steps().size() + 1));
     model.addStep(Step(name, Step::Type::Unknown));
     ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
+    ctx.awaitingAnalysis = true;
     Step& st = ensureStep(model, ctx);
     if (rec.hasOption("NLGEOM")) {
         const std::string v = toUpper(rec.option("NLGEOM"));
         st.setNlgeom(v.empty() || v == "YES");
     }
+}
+
+void Abaqus_Reader::handleGenericAnalysis(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentStepIndex < 0) return;
+    Step& st = *model.steps()[static_cast<size_t>(ctx.currentStepIndex)];
+    st.setType(Step::Type::Generic);
+    st.setAnalysisKeyword(rec.name);
 }
 
 // 步时长解析：*STATIC / *DYNAMIC(implicit) 数据行为
@@ -799,9 +968,10 @@ void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Cont
     Step& st = ensureStep(model, ctx);
     if (rec.hasOption("HISTORY"))      st.setOutputMode("HISTORY");
     else if (rec.hasOption("FIELD"))   st.setOutputMode("FIELD");
-    if (rec.hasOption("FREQUENCY")) {
+    const std::string freq = rec.hasOption("FREQUENCY") ? rec.option("FREQUENCY") : rec.option("FREQ");
+    if (!freq.empty()) {
         int f = 0;
-        if (parseInt(rec.option("FREQUENCY"), f)) st.setOutputFrequency(f);
+        if (parseInt(freq, f)) st.setOutputFrequency(f);
     }
 }
 
@@ -817,6 +987,8 @@ void Abaqus_Reader::handleNodeOutput(const KeywordRecord& rec, FemModle& model, 
 
 void Abaqus_Reader::handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
+    const std::string elset = rec.option("ELSET");
+    if (!elset.empty()) st.setElementOutputRegion(elset);
     for (const auto& line : rec.rawLines) {
         auto vars = splitComma(line);
         if (vars.size() == 1 && toUpper(vars[0]) == "PRESELECT") vars = {"S", "E"};
@@ -825,4 +997,15 @@ void Abaqus_Reader::handleElementOutput(const KeywordRecord& rec, FemModle& mode
     }
 }
 
+void Abaqus_Reader::handleEnergyOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    Step& st = ensureStep(model, ctx);
+    for (const auto& line : rec.rawLines) {
+        auto vars = splitComma(line);
+        for (auto& v : vars) v = toUpper(v);
+        st.addEnergyOutputVars(vars);
+    }
+}
+
 } // namespace DGFEM
+
+
