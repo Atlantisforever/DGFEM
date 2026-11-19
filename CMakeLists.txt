@@ -159,6 +159,15 @@ add_executable(DGFEM
     EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
 )
 
+# Visual Studio CMake target debugging defaults. These properties apply when
+# the startup item is shown as "DGFEM.exe - windows-x64-debug" and ensure the
+# same input path and VTK switch reach main(argc, argv).
+set_target_properties(DGFEM PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    VS_DEBUGGER_COMMAND_ARGUMENTS
+        "\"D:/Fem_Modle/DGFEM/phase4_all_element_types.inp\" -vtk"
+)
+
 target_include_directories(DGFEM PRIVATE
     Core Reader Output Solvers .
     EngineModle/FEMModel
