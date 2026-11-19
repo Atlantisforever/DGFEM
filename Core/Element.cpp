@@ -73,23 +73,33 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
       dimension_(dimension), category_(category), vtkType_(vtkType),
       numGaussPoints_(numGaussPoints), reducedIntegration_(reducedIntegration) {
     const std::string t = type_;
-    if (t == "T2D2" || t == "T3D2" || t == "B21" || t == "B31" || t == "SPRING1" || t == "SPRING2") geometryShape_ = GeometryShape::Line2;
+    // 几何形状只由单元拓扑决定；按“一维 -> 二维 -> 三维”顺序匹配，
+    // 避免同一类型被前面的分支抢先命中（如 COH3D6 是楔形而非三角形）。
+    if (t == "MASS" || t == "ROTARYI") geometryShape_ = GeometryShape::Vertex1;
+    else if (t == "T2D2" || t == "T3D2" || t == "B21" || t == "B31" ||
+             t == "SPRING1" || t == "SPRING2" || t == "SPRINGA" ||
+             t == "CONN3D2") geometryShape_ = GeometryShape::Line2;
     else if (t == "T2D3" || t == "T3D3" || t == "B22" || t == "B32" || t == "B33") geometryShape_ = GeometryShape::Line3;
-    else if (t == "CPS3" || t == "CPE3" || t == "CAX3" || t == "S3") geometryShape_ = GeometryShape::Triangle3;
-    else if (t == "CPS6" || t == "CPE6" || t == "CAX6" || t == "S6" || t == "COH2D6" || t == "COH3D6") geometryShape_ = GeometryShape::Triangle6;
-    else if (t == "CPS4" || t == "CPE4" || t == "CAX4" || t == "S4" || t == "S4R" || t == "COH2D4") geometryShape_ = GeometryShape::Quad4;
+    else if (t == "CPS3" || t == "CPE3" || t == "CAX3" || t == "S3" ||
+             t == "R3D3") geometryShape_ = GeometryShape::Triangle3;
+    else if (t == "CPS6" || t == "CPE6" || t == "CAX6" || t == "S6" ||
+             t == "COH2D6") geometryShape_ = GeometryShape::Triangle6;
+    else if (t == "CPS4" || t == "CPE4" || t == "CAX4" || t == "S4" || t == "S4R" ||
+             t == "COH2D4" || t == "R3D4") geometryShape_ = GeometryShape::Quad4;
     else if (t == "CPS8" || t == "CPE8" || t == "CAX8" || t == "S8" || t == "S8R") geometryShape_ = GeometryShape::Quad8;
     else if (t == "C3D4") geometryShape_ = GeometryShape::Tetra4;
     else if (t == "C3D10") geometryShape_ = GeometryShape::Tetra10;
     else if (t == "C3D8" || t == "C3D8R") geometryShape_ = GeometryShape::Hex8;
     else if (t == "C3D20" || t == "C3D20R") geometryShape_ = GeometryShape::Hex20;
     else if (t == "C3D6" || t == "COH3D6") geometryShape_ = GeometryShape::Wedge6;
+    else if (t == "C3D15" || t == "C3D15R" || t == "COH3D15") geometryShape_ = GeometryShape::Wedge15;
     else if (t == "C3D5") geometryShape_ = GeometryShape::Pyramid5;
-    else if (t == "COH3D8") geometryShape_ = GeometryShape::Hex8;
+    else if (t == "COH3D8" || t == "GK3D8") geometryShape_ = GeometryShape::Hex8;
 }
 
 const char* Element::geometryShapeName() const {
     switch (geometryShape_) {
+    case GeometryShape::Vertex1: return "VERTEX1";
     case GeometryShape::Line2: return "LINE2"; case GeometryShape::Line3: return "LINE3";
     case GeometryShape::Triangle3: return "TRIANGLE3"; case GeometryShape::Triangle6: return "TRIANGLE6";
     case GeometryShape::Quad4: return "QUAD4"; case GeometryShape::Quad8: return "QUAD8";
@@ -216,8 +226,12 @@ Spec specFor(const std::string& t, int nn) {
     }
     // ---- 内聚单元 COH2D4/COH3D8 ----
     if (t.rfind("COH", 0) == 0) {
-        return {nn == 8 ? 3 : 2, Element::Category::Cohesive,
-                nn == 4 ? VTK_QUAD : VTK_POLYGON, 1};
+        // 内聚单元的 VTK 类型必须与几何形状一致：4 节点面 -> 四边形、
+        // 8 节点砖块 -> 六面体、6 节点 -> 楔形（COH2D6 由显式分支处理）。
+        if (nn == 4) return {2, Element::Category::Cohesive, VTK_QUAD, 1};
+        if (nn == 8) return {3, Element::Category::Cohesive, VTK_HEXAHEDRON, 1};
+        if (nn == 6) return {3, Element::Category::Cohesive, VTK_WEDGE, 1};
+        return {2, Element::Category::Cohesive, VTK_POLYGON, 1};
     }
     // ---- 兜底：按节点数推断 ----
     int dim = (nn <= 2) ? 1 : (nn <= 4 ? 2 : 3);

@@ -36,7 +36,7 @@ public:
     // 几何形状只描述单元拓扑，不参与力学计算。由工厂创建时根据
     // Abaqus 类型确定，供后续网格/云图输出模块统一查询。
     enum class GeometryShape {
-        Unknown, Line2, Line3, Triangle3, Triangle6, Quad4, Quad8, Quad9,
+        Unknown, Vertex1, Line2, Line3, Triangle3, Triangle6, Quad4, Quad8, Quad9,
         Tetra4, Tetra10, Hex8, Hex20, Wedge6, Wedge15, Pyramid5
     };
 

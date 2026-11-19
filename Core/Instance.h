@@ -19,8 +19,11 @@ class Part;
 //
 // Data lines (both optional, in this order):
 //   line 1: dx, dy, dz                    translation of the instance
-//   line 2: a1, a2, a3, b1, b2, b3, t     rotation about axis b through
-//                                         point a, by angle t (degrees)
+//   line 2: a1, a2, a3, b1, b2, b3, t     rotate about the line through points
+//                                         a and b, by angle t (degrees)
+//
+// Abaqus applies the translation BEFORE the rotation, i.e.
+//   x' = R * (x + translation - a) + a.
 //
 // The placement is RECORDED here and applied in a later assembly stage, so
 // no model data is silently dropped (phase-2 rule: nothing may be lost).

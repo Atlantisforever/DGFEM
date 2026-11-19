@@ -25,7 +25,9 @@ Element& Part::addElement(std::unique_ptr<Element> elem) {
 
 void Part::addNode(Node* node) {
     if (!node) return;
-    if (std::find(nodes_.begin(), nodes_.end(), node) == nodes_.end()) {
+    // nodes_ 顺序保持首次出现顺序；nodeIndex_ 提供 O(1) 去重，
+    // 避免大型部件（十万级节点）逐节点线性查找的 O(N^2) 开销。
+    if (nodeIndex_.insert(node).second) {
         nodes_.push_back(node);
         node->setPart(this);
     }
@@ -33,10 +35,11 @@ void Part::addNode(Node* node) {
 
 void Part::bindNodes() {
     nodes_.clear();
+    nodeIndex_.clear();
     for (Element* elem : elements_) {
         if (!elem) continue;
         for (Node* n : elem->nodes()) {
-            if (n && std::find(nodes_.begin(), nodes_.end(), n) == nodes_.end()) {
+            if (n && nodeIndex_.insert(n).second) {
                 nodes_.push_back(n);
                 if (n->part() == nullptr) n->setPart(this);
             }

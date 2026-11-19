@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace DGFEM {
 class FemModle;
 class Part;
 class Section;
+class Instance;
 class KeywordRecord;
 
 // Abaqus .inp 读取器（继承链：Reader -> Reader_KeyFile -> Abaqus_Reader）
@@ -40,6 +42,18 @@ private:
         int currentStepIndex = -1;      // 用索引而非指针，避免 vector 扩容导致悬空
         bool awaitingAnalysis = false;
         std::string currentElset;
+
+        // Abaqus 的节点编号是“部件局部”的：每个 *PART（以及总装/内嵌实例块）
+        // 都从 1 重新开始。下面两张表把当前作用域内的局部编号翻译成模型内
+        // 唯一的全局编号，元素连接、*NSET、*NGEN、*ELGEN 全部走同一张表。
+        std::map<int, int> nodeIdMap;        // 局部 -> 全局
+        std::map<int, int> nodeIdReverseMap; // 全局 -> 局部
+        // 每个 Part 的完整局部->全局映射（供 instance= 限定的 *NSET 使用）
+        std::map<Part*, std::map<int, int>> partNodeIdMap;
+        // 已应用实例定位（平移/转动）的部件，防止同一部件被多次变换
+        std::set<Part*> placedParts;
+        // 无 PART= 的内嵌几何实例：定位要等节点读完，在 *END INSTANCE 应用
+        Instance* pendingEmbeddedInstance = nullptr;
     };
 
     void processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -66,7 +80,7 @@ private:
     void handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleAmplitude(const KeywordRecord& rec, FemModle& model);
-    void handleAssembly(const KeywordRecord& rec, FemModle& model);
+    void handleAssembly(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleEndAssembly(const KeywordRecord& rec, FemModle& model);
     void handleInstance(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleEndInstance(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -85,6 +99,16 @@ private:
     void storeLoad(FemModle& model, Context& ctx, std::unique_ptr<Load> load);
 
     Step& ensureStep(FemModle& model, Context& ctx);
+
+    // ---- 节点编号命名空间（Abaqus 节点号按 *PART 局部编号）----
+    // 取当前作用域内 localId 对应的全局编号；首次出现时分配新编号并登记。
+    int globalNodeIdFor(FemModle& model, Context& ctx, int localId);
+    // 仅查表（不分配）；未登记时原样返回，保持旧行为。
+    int lookupGlobalNodeId(const Context& ctx, int localId) const;
+    // 进入新的编号作用域（*PART / *ASSEMBLY / 内嵌 *INSTANCE）。
+    void resetNodeIdScope(Context& ctx);
+    // 把实例的平移/转动应用到部件节点（只应用一次）。
+    void applyInstancePlacement(const Instance& instance, Part& part, Context& ctx);
 };
 
 } // namespace DGFEM

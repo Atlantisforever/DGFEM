@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -64,6 +65,7 @@ private:
     std::vector<std::unique_ptr<Element>> elementStore_;   // 拥有单元
     std::vector<Element*> elements_;                       // 指针视图
     std::vector<Node*> nodes_;                             // 由单元节点去重
+    std::unordered_set<const Node*> nodeIndex_;            // nodes_ 的 O(1) 去重索引
     std::vector<const Section*> sections_;
 
     std::vector<std::string> nodeSetNames_;

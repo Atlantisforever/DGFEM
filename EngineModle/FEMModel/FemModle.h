@@ -51,6 +51,9 @@ public:
 
     // ---------------- 节点 ----------------
     Node* addNode(int id, double x, double y, double z = 0.0);
+    // 分配一个模型内唯一的节点编号（不创建节点）。Abaqus 的节点编号是
+    // “部件局部”的，读取时用它把各部件重新编号到同一命名空间。
+    int allocateNodeId();
     Node* findNode(int id);
     const Node* findNode(int id) const;
     const std::vector<Node*>& nodes() const { return nodes_; }
@@ -125,6 +128,8 @@ private:
     std::vector<std::unique_ptr<Node>> nodeStore_;
     // Global pointer views retained for model-level traversal.
     std::vector<Node*> nodes_;
+    // 下一个可用的唯一节点编号（读取器按部件重编号时使用）
+    int nextNodeId_ = 1;
 
     // 局部ID <-> 整体ID 映射（组装专用）：
     // 局部ID = 压缩连续编号（即节点在 nodes_ 中的序号），整体ID = inp 中的节点编号

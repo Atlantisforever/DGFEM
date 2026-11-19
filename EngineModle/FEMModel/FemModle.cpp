@@ -141,6 +141,12 @@ Node* FemModle::findNode(int id) {
         it->second >= static_cast<int>(nodes_.size())) return nullptr;
     return nodes_[static_cast<size_t>(it->second)];
 }
+
+int FemModle::allocateNodeId() {
+    // 跳过任何已占用的编号，保证新编号在模型内唯一。
+    while (findNode(nextNodeId_)) ++nextNodeId_;
+    return nextNodeId_++;
+}
 const Node* FemModle::findNode(int id) const {
     const auto it = globalToLocalId_.find(id);
     if (it == globalToLocalId_.end() || it->second < 0 ||

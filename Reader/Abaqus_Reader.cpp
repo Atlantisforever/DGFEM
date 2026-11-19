@@ -2,6 +2,8 @@
 
 #include "../EngineModle/FEMModel/FemModle.h"
 #include "../Core/Part.h"
+#include "../Core/Node.h"
+#include "../Core/Instance.h"
 #include "../Core/Element.h"
 #include "../Core/Section.h"
 #include "../Core/Material.h"
@@ -20,6 +22,7 @@
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
 
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -183,7 +186,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "CLOAD")          handleCload(rec, model, ctx);
     else if (k == "DLOAD" || k == "DSLOAD") handleDload(rec, model, ctx);
     else if (k == "AMPLITUDE")      handleAmplitude(rec, model);
-    else if (k == "ASSEMBLY")       handleAssembly(rec, model);
+    else if (k == "ASSEMBLY")       handleAssembly(rec, model, ctx);
     else if (k == "END ASSEMBLY")   handleEndAssembly(rec, model);
     else if (k == "INSTANCE")       handleInstance(rec, model, ctx);
     else if (k == "END INSTANCE")   handleEndInstance(rec, model, ctx);
@@ -194,7 +197,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "NODE OUTPUT")    handleNodeOutput(rec, model, ctx);
     else if (k == "ELEMENT OUTPUT") handleElementOutput(rec, model, ctx);
     else if (k == "ENERGY OUTPUT")  handleEnergyOutput(rec, model, ctx);
-    else if (k == "END PART")       ctx.currentPart = nullptr;
+    else if (k == "END PART")       { ctx.currentPart = nullptr; resetNodeIdScope(ctx); }
     else if (k == "END STEP") {
         // Close the current Abaqus step so following model-level keywords
         // cannot accidentally inherit its boundary/load ownership.
@@ -240,6 +243,75 @@ void Abaqus_Reader::handleHeading(const KeywordRecord& rec, FemModle& model) {
 void Abaqus_Reader::handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "PART-1");
     ctx.currentPart = &model.createPart(name);
+    // 每个 *PART 的节点编号都从 1 重新开始，进入部件即开启新的编号作用域。
+    resetNodeIdScope(ctx);
+}
+
+// ---- 节点编号命名空间 ------------------------------------------------
+int Abaqus_Reader::globalNodeIdFor(FemModle& model, Context& ctx, int localId) {
+    const auto it = ctx.nodeIdMap.find(localId);
+    if (it != ctx.nodeIdMap.end()) return it->second;
+    const int globalId = model.allocateNodeId();
+    ctx.nodeIdMap.emplace(localId, globalId);
+    ctx.nodeIdReverseMap.emplace(globalId, localId);
+    if (ctx.currentPart) ctx.partNodeIdMap[ctx.currentPart].emplace(localId, globalId);
+    return globalId;
+}
+
+int Abaqus_Reader::lookupGlobalNodeId(const Context& ctx, int localId) const {
+    const auto it = ctx.nodeIdMap.find(localId);
+    return it != ctx.nodeIdMap.end() ? it->second : localId;
+}
+
+void Abaqus_Reader::resetNodeIdScope(Context& ctx) {
+    ctx.nodeIdMap.clear();
+    ctx.nodeIdReverseMap.clear();
+}
+
+void Abaqus_Reader::applyInstancePlacement(const Instance& instance, Part& part,
+                                           Context& ctx) {
+    if (!instance.hasTranslation() && !instance.hasRotation()) return;
+    // 同一部件被多次实例化时，节点是共享的，无法用一套坐标表达多个位置。
+    // 只应用第一次定位，其余给出告警，避免静默丢失信息。
+    if (!ctx.placedParts.insert(&part).second) {
+        std::cerr << "[Abaqus_Reader] WARNING: part '" << part.name()
+                  << "' is instantiated more than once; placement of instance '"
+                  << instance.name() << "' ignored\n";
+        return;
+    }
+
+    // 用轴心点 a、方向（b-a）和角度构造旋转矩阵 R（Rodrigues 公式）
+    double R[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+    if (instance.hasRotation()) {
+        const auto& ax = instance.rotationAxis();
+        double len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+        if (len > 0.0) {
+            const double ux = ax[0] / len, uy = ax[1] / len, uz = ax[2] / len;
+            const double pi = 3.14159265358979323846;
+            const double th = instance.rotationAngle() * pi / 180.0;
+            const double c = std::cos(th), s = std::sin(th), k = 1.0 - c;
+            R[0][0] = k * ux * ux + c;      R[0][1] = k * ux * uy - s * uz; R[0][2] = k * ux * uz + s * uy;
+            R[1][0] = k * ux * uy + s * uz; R[1][1] = k * uy * uy + c;      R[1][2] = k * uy * uz - s * ux;
+            R[2][0] = k * ux * uz - s * uy; R[2][1] = k * uy * uz + s * ux; R[2][2] = k * uz * uz + c;
+        }
+    }
+
+    // Abaqus：先平移、后转动（*INSTANCE 手册原话：
+    // "If both translation and rotation are specified, translation is applied before rotation"）。
+    // 因此 x' = R * (x + t - a) + a；只有平移时 R = I，退化为 x + t。
+    const auto& a = instance.rotationPoint();
+    const auto& t = instance.translation();
+    for (Node* n : part.nodes()) {
+        if (!n) continue;
+        const double x = n->x() + t[0] - a[0];
+        const double y = n->y() + t[1] - a[1];
+        const double z = n->z() + t[2] - a[2];
+        n->setCoords(R[0][0] * x + R[0][1] * y + R[0][2] * z + a[0],
+                     R[1][0] * x + R[1][1] * y + R[1][2] * z + a[1],
+                     R[2][0] * x + R[2][1] * y + R[2][2] * z + a[2]);
+    }
+    std::cout << "[Assembly] placement applied to part '" << part.name() << "': "
+              << instance.placementSummary() << " (" << part.nodes().size() << " nodes)\n";
 }
 
 void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -252,8 +324,11 @@ void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model, Contex
         int id = 0; double x = 0, y = 0, z = 0;
         if (!parseInt(f[0], id) || !parseDouble(f[1], x) || !parseDouble(f[2], y)) continue;
         if (f.size() > 3) parseDouble(f[3], z);
-        model.addNode(id, x, y, z);
-        if (!nsetName.empty()) model.createNodeSet(nsetName).add(id);
+        // Abaqus 节点号是部件局部的 -> 翻译成模型内唯一的全局编号
+        const int globalId = globalNodeIdFor(model, ctx, id);
+        Node* node = model.addNode(globalId, x, y, z);
+        if (ctx.currentPart) ctx.currentPart->addNode(node);
+        if (!nsetName.empty()) model.createNodeSet(nsetName).add(globalId);
     }
 }
 
@@ -272,20 +347,22 @@ void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Contex
         if (!parseInt(f[0], first) || !parseInt(f[1], last)) continue;
         if (f.size() > 2) parseInt(f[2], increment);
         if (increment == 0) continue;
-        Node* a = model.findNode(first);
-        Node* b = model.findNode(last);
+        // 端点与生成节点都使用局部编号，先翻译到全局编号空间
+        Node* a = model.findNode(lookupGlobalNodeId(ctx, first));
+        Node* b = model.findNode(lookupGlobalNodeId(ctx, last));
         if (!a || !b) continue;
         const int count = (last - first) / increment;
         if (count <= 0) continue;
         for (int i = 1; i < count; ++i) {
             const int id = first + i * increment;
+            const int globalId = globalNodeIdFor(model, ctx, id);
             const double t = static_cast<double>(i) / static_cast<double>(count);
-            model.addNode(id,
-                          a->x() + t * (b->x() - a->x()),
-                          a->y() + t * (b->y() - a->y()),
-                          a->z() + t * (b->z() - a->z()));
-            if (!nsetName.empty()) model.createNodeSet(nsetName).add(id);
-            if (ctx.currentPart) ctx.currentPart->addNode(model.findNode(id));
+            Node* node = model.addNode(globalId,
+                                       a->x() + t * (b->x() - a->x()),
+                                       a->y() + t * (b->y() - a->y()),
+                                       a->z() + t * (b->z() - a->z()));
+            if (!nsetName.empty()) model.createNodeSet(nsetName).add(globalId);
+            if (ctx.currentPart) ctx.currentPart->addNode(node);
         }
     }
     (void)generate;
@@ -306,7 +383,8 @@ void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Con
         std::vector<int> conn;
         for (size_t i = 1; i < f.size(); ++i) {
             int nid = 0;
-            if (parseInt(f[i], nid)) conn.push_back(nid);
+            // 单元连接里的节点号同样是部件局部编号
+            if (parseInt(f[i], nid)) conn.push_back(lookupGlobalNodeId(ctx, nid));
         }
         auto elem = createElementByType(type, id, conn);
         if (!elem) { ++skipped; continue; }
@@ -342,7 +420,12 @@ void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Conte
             const int id = first + i * elemIncrement;
             std::vector<int> conn;
             conn.reserve(seedConn.size());
-            for (int nid : seedConn) conn.push_back(nid + i * nodeIncrement);
+            for (int nid : seedConn) {
+                // seedConn 是全局编号：先还原为局部编号，加上节点增量后再翻译回去
+                const auto rev = ctx.nodeIdReverseMap.find(nid);
+                const int local = rev != ctx.nodeIdReverseMap.end() ? rev->second : nid;
+                conn.push_back(lookupGlobalNodeId(ctx, local + i * nodeIncrement));
+            }
             auto elem = createElementByType(seed->type(), id, conn);
             if (!elem) continue;
             part.addElement(std::move(elem));
@@ -357,7 +440,25 @@ void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model, Contex
     auto& set = model.createNodeSet(name);
     if (ctx.currentPart) ctx.currentPart->addNodeSet(name);
     const bool generate = rec.hasOption("GENERATE");
-    // 支持 instance=xxx：本阶段模型节点全局编号，直接按 id 收集
+
+    // instance=xxx 时按该实例所属部件的映射翻译，否则使用当前作用域。
+    const std::map<int, int>* idMap = &ctx.nodeIdMap;
+    const std::string instanceName = rec.option("INSTANCE");
+    if (!instanceName.empty()) {
+        const Instance* inst = model.assembly().findInstance(instanceName);
+        if (inst && inst->part()) {
+            const auto it = ctx.partNodeIdMap.find(inst->part());
+            if (it != ctx.partNodeIdMap.end()) idMap = &it->second;
+        } else {
+            std::cerr << "[Abaqus_Reader] WARNING: *NSET '" << name
+                      << "': instance '" << instanceName << "' not found\n";
+        }
+    }
+    auto globalId = [idMap](int localId) {
+        const auto it = idMap->find(localId);
+        return it != idMap->end() ? it->second : localId;
+    };
+
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (generate) {
@@ -366,11 +467,12 @@ void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model, Contex
             parseInt(f[0], first); parseInt(f[1], last);
             if (f.size() > 2) parseInt(f[2], step);
             if (step <= 0) step = 1;
-            for (int id = first; id <= last; id += step) set.add(id);
+            // 全局编号不保证连续，逐号翻译
+            for (int id = first; id <= last; id += step) set.add(globalId(id));
         } else {
             for (const auto& tok : f) {
                 int id = 0;
-                if (parseInt(tok, id)) set.add(id);
+                if (parseInt(tok, id)) set.add(globalId(id));
             }
         }
     }
@@ -830,9 +932,11 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
 // *ASSEMBLY（关键字手册 ch01abk15）：NAME 必需，本身无数据行。
 // 只记录总装名；其内的 *INSTANCE 由 handleInstance 处理。
 // ---------------------------------------------------------------------------
-void Abaqus_Reader::handleAssembly(const KeywordRecord& rec, FemModle& model) {
+void Abaqus_Reader::handleAssembly(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "Assembly");
     model.assembly().setName(name);
+    // 总装层级有自己的节点编号作用域（例如 *NODE 定义的参考点）
+    resetNodeIdScope(ctx);
     std::cout << "[Assembly] begin '" << name << "'\n";
 }
 
@@ -871,6 +975,7 @@ void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Co
     } else {
         Part& part = model.createPart(name);
         ctx.currentPart = &part;   // 实例块内的节点/单元归入该 Part
+        resetNodeIdScope(ctx);     // 内嵌几何同样有自己的节点编号作用域
         instance = model.assembly().registerInstance(name, &part);
         std::cout << "[Assembly] instance '" << name << "' (embedded geometry)\n";
     }
@@ -889,7 +994,17 @@ void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Co
         // seven-value rotation record before the three-value translation
         // record so a rotation-only instance is not misread as a translation.
         if (!rotationDone && vals.size() >= 7) {
-            instance->setRotation(vals.data(), vals.data() + 3, vals[6]);
+            // 第二行是轴上的两个点 a、b（不是方向向量），转动轴方向 = b - a
+            const double a[3] = {vals[0], vals[1], vals[2]};
+            const double b[3] = {vals[3], vals[4], vals[5]};
+            const double axis[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const double len2 = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+            if (len2 > 0.0) {
+                instance->setRotation(a, axis, vals[6]);
+            } else {
+                std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
+                          << "': rotation axis points coincide - rotation ignored\n";
+            }
             rotationDone = true;
         } else if (!translationDone && vals.size() >= 3) {
             instance->setTranslation(vals[0], vals[1], vals[2]);
@@ -899,11 +1014,24 @@ void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Co
                       << "': unexpected data line ignored\n";
         }
     }
+
+    if (!partName.empty() && instance->part()) {
+        // 几何已在 *PART 块中读完，定位可立即应用
+        applyInstancePlacement(*instance, *instance->part(), ctx);
+    } else {
+        // 内嵌几何的节点尚未读到，推迟到 *END INSTANCE
+        ctx.pendingEmbeddedInstance = instance;
+    }
 }
 
 void Abaqus_Reader::handleEndInstance(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     (void)rec; (void)model;
+    if (ctx.pendingEmbeddedInstance && ctx.pendingEmbeddedInstance->part())
+        applyInstancePlacement(*ctx.pendingEmbeddedInstance,
+                               *ctx.pendingEmbeddedInstance->part(), ctx);
+    ctx.pendingEmbeddedInstance = nullptr;
     ctx.currentPart = nullptr;
+    resetNodeIdScope(ctx);
 }
 
 Step& Abaqus_Reader::ensureStep(FemModle& model, Context& ctx) {
