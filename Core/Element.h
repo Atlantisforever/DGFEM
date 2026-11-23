@@ -4,7 +4,9 @@
 #include <vector>
 #include <memory>
 #include <cstddef>
+#include <optional>
 
+#include "ElementDofLayout.h"
 #include "MaterialPointState.h"
 
 namespace DGFEM {
@@ -13,25 +15,46 @@ class Part;
 class Section;
 class Material;
 
+struct ElementNodeCount {
+    int minimum;
+    int maximum; // 0 表示通用单元类型尚未登记固定上限
+
+    bool allows(int count) const {
+        return count >= minimum && (maximum == 0 || count <= maximum);
+    }
+};
+
+ElementNodeCount connectivityNodeCount(const std::string& type);
+
 // 单元顶层基类（继承 + 多态的根节点）
 //
 // 全部数据集中在顶层基类：任何层级的派生类（CPS4、ShellElement、S4R、
 // GenericElement……）不再持有任何数据成员，只实现行为（虚函数）。
 //
 // 数据分组：
-//   - 拓扑：nodeIds_（来自 inp 的连接关系）/ nodes_（buildTopology 绑定的指针）
+//   - 拓扑：nodeIds_ 保存连接编号，nodes_ 由 buildTopology 按连接顺序绑定
 //   - 类型描述：dimension_/category_/vtkType_/numGaussPoints_/reducedIntegration_
 //     （构造时由工厂经派生类构造函数传入，基类只读）
 //   - 积分点：integrationPoints_ —— 唯一存储，基类拥有其生命周期；
 //     allocateIntegrationPoints 统一分配，派生类只补充几何/积分信息
 //   - 关联：part_/section_（回程/弱引用）
 //
+// 成员关系（下列关联指针均非拥有；integrationPoints_ 例外，由本类负责释放）：
+//   Part -> Element    Part::elementStore_（unique_ptr 拥有）/ elements_（遍历视图）
+//   FemModle -> Element FemModle::elementPtrs_（全模型视图，registerElement 登记）
+//   Element -> Part    part_（所属计算 Part，addElement 时设置）
+//   Element -> Node    nodeIds_（模型节点号，读取期）/ nodes_（buildTopology 绑定的指针）
+//   Node -> Element    Node::elements_（反向邻接，buildTopology 填充）
+//   Element -> Section section_（指向所属 Part 的 resolvedSections_ 计算副本，不跨 Part 共享）
+//   Element 归属链       Element -> Part -> Instance -> Assembly
+//
 // 本类拥有裸指针资源，禁止拷贝；经 Part::elementStore_（unique_ptr）持有。
 class Element {
 public:
     enum class Category {
-        Solid, Structural, Shell, Beam, Cohesive,
-        Thermal, Acoustic, Electromagnetic, Coupled, Gasket, Surface, Unknown, Count
+        Solid, Structural, Shell, Beam, Cohesive, Connector, Mass, RotaryInertia,
+        Spring, Rigid, Thermal, Acoustic, Electromagnetic, Coupled, Gasket, Surface,
+        Unknown, Count
     };
     // 几何形状只描述单元拓扑，不参与力学计算。由工厂创建时根据
     // Abaqus 类型确定，供后续网格/云图输出模块统一查询。
@@ -52,6 +75,8 @@ public:
     // ---- 标识 ----
     int getId() const { return id_; }
     const std::string& type() const { return type_; }
+    // nullopt 表示类型未实现或连通性与该类型不匹配。
+    virtual std::optional<ElementDofLayout> dofLayout() const;
 
     // ---- 节点：ID Vector ----
     int numNodes() const { return static_cast<int>(nodeIds_.size()); }
@@ -65,6 +90,9 @@ public:
     }
     bool topologyBound() const { return nodes_.size() == nodeIds_.size() && !nodes_.empty(); }
     void setNodePointers(std::vector<Node*> nodes) { nodes_ = std::move(nodes); }
+    // 单节点连接器只保存实际节点，另记缺省的地面端是否为第一端。
+    bool connectorGroundAtFirstEnd() const { return connectorGroundAtFirstEnd_; }
+    void setConnectorGroundAtFirstEnd(bool value) { connectorGroundAtFirstEnd_ = value; }
 
     // ---- 双向绑定：Element <-> Part ----
     Part* part() const { return part_; }
@@ -104,9 +132,12 @@ public:
         return g < static_cast<int>(integrationPoints_.size())
                    ? integrationPoints_[static_cast<size_t>(g)] : nullptr;
     }
+    // 校验积分点指针仍属于本单元且索引未错配。
+    bool integrationPointsValid() const;
 
     // 建立积分点及其材料状态（派生类实现各自的积分方案）
     virtual void initializeIntegrationPoints(const Material& mat) = 0;
+    void clearIntegrationPoints();
 
     // ---- 截面（材料、厚度等经 Section 间接持有）----
     void setSection(const Section* sec) { section_ = sec; }
@@ -126,8 +157,10 @@ protected:
     int id_ = 0;
     std::string type_;
 
-    std::vector<int> nodeIds_;                        // 节点 ID Vector
-    std::vector<Node*> nodes_;                        // 节点指针 Vector
+    // 类间联络。计算单元使用模型节点号，源 Part 内的模板单元暂用原始 INP 节点号。
+    std::vector<int> nodeIds_;                        // buildTopology() 按此编号从模型查找节点
+    std::vector<Node*> nodes_;                        // 非拥有节点指针，与 nodeIds_ 顺序相同，供单元读取节点状态
+    bool connectorGroundAtFirstEnd_ = false;
 
     int dimension_ = 0;                               // 1=杆梁, 2=平面/壳, 3=实体
     Category category_ = Category::Unknown;
@@ -138,9 +171,9 @@ protected:
     bool reducedIntegration_ = false;                 // 缩减积分标志
     bool hourglassControl_ = true;                    // 沙漏控制开关
 
-    Part* part_ = nullptr;                            // 回程：所属 Part
-    const Section* section_ = nullptr;
-    std::vector<MaterialPointState*> integrationPoints_;  // 积分点（唯一存储，拥有资源）
+    Part* part_ = nullptr;                            // 非拥有回指，通向持有本单元的 Part 及其 Instance
+    const Section* section_ = nullptr;                // 非拥有引用，访问所属 Part 的计算截面及模型材料
+    std::vector<MaterialPointState*> integrationPoints_; // 单元持有积分点，由 clearIntegrationPoints() 逐个释放
 
     // NOTE: Future data members are to be added HERE in this top-level base class,
     // kept clearly separated in the section above;
@@ -149,7 +182,7 @@ protected:
 
 // 工厂：由 Abaqus 单元类型字符串（大小写不敏感）创建具体单元对象。
 // 支持的家族：CPS/CPE(平面实体)、S(壳)、C3D(实体)、B(梁)、T(桁架)、
-//            以及通用多边形兜底。未知类型返回 nullptr。
+//            以及通用单元。节点数错误时也保留单元，供拓扑阶段诊断。
 std::unique_ptr<Element> createElementByType(const std::string& type, int id,
                                              const std::vector<int>& nodeIds);
 

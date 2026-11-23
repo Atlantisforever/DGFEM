@@ -20,8 +20,8 @@ public:
     virtual std::string kind() const = 0;
 
 private:
-    std::string target_;          // 节点号 / 集合名 / 单元号
-    std::string amplitudeName_;   // AMPLITUDE= 引用的幅值曲线名
+    std::string target_;        // 类间联络。原始 INP 节点号、单元号或集合名，按载荷类型和作用域解析
+    std::string amplitudeName_; // AMPLITUDE= 引用模型持有的幅值曲线
 };
 
 // 集中力：*CLOAD  target, dof, magnitude

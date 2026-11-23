@@ -3,7 +3,7 @@
 namespace DGFEM {
 
 ROTARYI::ROTARYI(int id, const std::vector<int>& nodes)
-    : SpecialElement(id,"ROTARYI",nodes,Category::Structural,1) {}
+    : SpecialElement(id,"ROTARYI",nodes,Category::RotaryInertia,1) {}
 
 } // namespace DGFEM
 

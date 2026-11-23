@@ -37,6 +37,9 @@ public:
     // ---- 通用解析工具 ----
     static std::string trim(const std::string& s);
     static std::string toUpper(const std::string& s);
+    static std::string labelKey(const std::string& label);
+    static std::size_t labelSeparator(const std::string& label);
+    static bool stripQualifier(std::string& label, const std::string& qualifier);
     static std::vector<std::string> splitComma(const std::string& line);
     // 解析 "*KEYWORD, OPT1=val, OPT2" -> {KEYWORD, {OPT1:val, OPT2:""}}
     static KeywordRecord parseKeywordLine(const std::string& line);

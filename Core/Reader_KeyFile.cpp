@@ -21,11 +21,40 @@ std::string Reader_KeyFile::toUpper(const std::string& s) {
     return r;
 }
 
+std::string Reader_KeyFile::labelKey(const std::string& label) {
+    std::string key = trim(label);
+    if (key.size() >= 2 && key.front() == '"' && key.back() == '"')
+        return key.substr(1, key.size() - 2);
+    key.erase(std::remove_if(key.begin(), key.end(),
+                             [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
+    return toUpper(key);
+}
+
+std::size_t Reader_KeyFile::labelSeparator(const std::string& label) {
+    bool quoted = false;
+    for (std::size_t i = 0; i < label.size(); ++i) {
+        if (label[i] == '"') quoted = !quoted;
+        else if (label[i] == '.' && !quoted) return i;
+    }
+    return std::string::npos;
+}
+
+bool Reader_KeyFile::stripQualifier(std::string& label, const std::string& qualifier) {
+    if (qualifier.empty()) return false;
+    const auto separator = labelSeparator(label);
+    if (separator == std::string::npos || labelKey(label.substr(0, separator)) != labelKey(qualifier))
+        return false;
+    label.erase(0, separator + 1);
+    return true;
+}
+
 std::vector<std::string> Reader_KeyFile::splitComma(const std::string& line) {
     std::vector<std::string> parts;
     std::string cur;
+    bool quoted = false;
     for (char c : line) {
-        if (c == ',') { parts.push_back(trim(cur)); cur.clear(); }
+        if (c == '"') quoted = !quoted;
+        if (c == ',' && !quoted) { parts.push_back(trim(cur)); cur.clear(); }
         else cur.push_back(c);
     }
     parts.push_back(trim(cur));

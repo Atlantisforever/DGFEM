@@ -11,9 +11,9 @@
 #include "../../Core/BulkViscosity.h"
 #include "Element/Continuum/Solid/2D/CPS4.h"
 #include "../../Reader/Abaqus_Reader.h"
-#include "../../Solvers/Solvers.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <iostream>
 #include <iomanip>
@@ -21,23 +21,68 @@
 #include <memory>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_set>
 
 namespace DGFEM {
+namespace {
 
-FemModle::FemModle() : assemblyStore_(std::make_unique<Assembly>()), assembly_(assemblyStore_.get()), output_("out/vtk") {}
-FemModle::FemModle(std::string name) : name_(std::move(name)), assemblyStore_(std::make_unique<Assembly>()), assembly_(assemblyStore_.get()), output_("out/vtk") {}
+void initializeElementState(Element& element) {
+    const auto* section = element.section();
+    if (!section || !section->material() || !element.topologyBound()) {
+        element.clearIntegrationPoints();
+        return;
+    }
+    try {
+        element.initializeIntegrationPoints(*section->material());
+        if (!element.integrationPointsValid())
+            throw std::runtime_error("invalid material-point ownership");
+    } catch (const std::runtime_error& error) {
+        element.clearIntegrationPoints();
+        std::cerr << "[Assembly] WARNING: part '" << element.part()->name() << "', element "
+                  << element.getId() << " (" << element.type()
+                  << ") could not initialize integration points: " << error.what() << "\n";
+    }
+}
+
+} // namespace
+
+FemModle::FemModle() : output_("out/vtk") {}
+FemModle::FemModle(std::string name) : name_(std::move(name)), output_("out/vtk") {}
+
+FemModle::~FemModle() {
+    dofManager_.clear();
+    for (Node* node : nodes_) node->clearElements();
+    // 总装单元可能跨实例引用节点。所有单元与积分点先于各自实例节点销毁。
+    for (Part* part : parts_) part->clearElements();
+}
 
 // ---------------- 流程 ----------------
 bool FemModle::loadFromInp(const std::string& path) {
+    std::error_code pathError;
+    auto inputPath = std::filesystem::absolute(path, pathError);
+    if (pathError) {
+        std::cerr << "[FemModle] cannot resolve input path '" << path << "': " << pathError.message() << "\n";
+        return false;
+    }
     Abaqus_Reader reader;
     if (!reader.read(path, *this)) return false;
     if (!reader.unknownKeywords().empty())
         std::cout << "[FemModle] " << reader.unknownKeywords().size()
                   << " unsupported keyword block(s) kept (see warnings)\n";
     if (name_.empty()) {
-        const std::string stem = std::filesystem::path(path).stem().string();
+        const std::string stem = inputPath.stem().string();
         if (!stem.empty()) setName(stem);
     }
+    sets_.rebindOwner(this, Set::Scope::Model, name_);
+    partStore_.erase(std::remove_if(partStore_.begin(), partStore_.end(),
+                                   [](const auto& part) { return part->isDefinition(); }), partStore_.end());
+    try {
+        finalizeElements();
+    } catch (const std::runtime_error& error) {
+        std::cerr << "[Assembly] ERROR: " << error.what() << '\n';
+        return false;
+    }
+    inputFilePath_ = std::move(inputPath);
     return true;
 }
 
@@ -49,6 +94,7 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
             addNode(nid(i, j), lx * i / nx, ly * j / ny);
 
     Part& part = createPart("PART-PLATE");
+    modelGeometryPart_ = &part;
     int eid = 1;
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i)
@@ -80,27 +126,20 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
 }
 
 void FemModle::run() {
-    if (steps_.empty()) {
-        std::cout << "[FemModle] no step defined, nothing to solve\n";
-        return;
-    }
-    for (Step* step : steps_) {
-        // 求解器对象挂到 Step 内（任务要求）；工厂按步类型选择派生类
-        if (!step->solver())
-            step->setSolver(createSolver(step->type()));
-        Solver* solver = step->solver();
-        if (!solver) {
-            std::cout << "[FemModle] step '" << step->name() << "' has unknown type, skipped\n";
-            continue;
-        }
-        // TimeControl <-> Step 关联：本步时长注入时间控制器并复位推进
-        step->setTimeControl(&timeControl_);
-        timeControl_.setTotalTime(step->timePeriod());
-        timeControl_.setDt(0.0);
+    // 阶段 B：对阶段 A 已绑定的模型准备自由度和单元定位向量。
+    buildDofManager();
 
-        std::cout << "[FemModle] step '" << step->name() << "' -> " << solver->name() << "\n";
-        solver->solve(*this, *step);
-    }
+    // 1. 无分析步时结束求解流程。分析开始前检查截面和材料状态。
+    // 2. 按 INP 定义顺序遍历 Step，经 SolverFactory 选择对应的求解器。
+    // 3. 按作用域解析本步的边界、载荷和输出目标。
+    // 4. 初始化本步时间控制。首步使用初始条件，后续步继承上一成功步提交的状态。
+    // 5. 由各求解器负责装配、推进和结果输出。显式动力学按 Box 6.1 执行。
+    // 6. 一步成功后再推进到下一步。失败时记录分析步和失败原因，停止并向入口报告。
+}
+
+const DofManager& FemModle::buildDofManager() {
+    dofManager_.build(*this);
+    return dofManager_;
 }
 
 // ---------------- Amplitude（*AMPLITUDE 幅值曲线注册表）----------------
@@ -118,22 +157,65 @@ Amplitude* FemModle::findAmplitude(const std::string& name) {
 }
 
 // ---------------- 节点 ----------------
-Node* FemModle::addNode(int id, double x, double y, double z) {
+Node* FemModle::addNode(int id, double x, double y, double z, std::optional<int> externalId,
+                        Part* part) {
+    // part 只能指向当前模型中的计算 Part，不能把源定义 Part 当作计算网格来加节点。
+    if (part && (part->model() != this || part->isDefinition()))
+        throw std::invalid_argument("Node scope must be a calculation Part of this model");
+
+    // id 是模型全局号；externalId 保存 INP 原始标签。
+    // 未提供 externalId 时，原始标签默认与模型全局号相同。
+    int inputId = id;
+    if (externalId.has_value()) {
+        inputId = externalId.value();
+    }
+
+    // 无 Part 或属于默认模型几何 Part 时，按模型级节点处理；其他 Part 按自身网格处理。
+    const bool modelScope = !part || part == modelGeometryPart_;
+    const Instance* instance = part ? part->instance() : nullptr;
+    const Node* scoped = modelScope ? modelNodeByInputId(inputId) : part->findDeclaredNodeByInputId(inputId);
+
+    // 模型全局号已存在：只有它也属于当前作用域的同一个节点时，才允许更新坐标。
     if (Node* existing = findNode(id)) {
-        existing->setCoords(x, y, z);
+        if (scoped != existing)
+            throw std::invalid_argument("Model node ID already belongs to another mesh");
+
+        existing->setInputCoordinates(x, y, z);
+
+        // 实例已完成定位时，新坐标需要立即应用实例变换。
+        if (instance && instance->placementApplied_) instance->placeNode(*existing);
+
+        // 节点坐标改变后，刷新所有连接单元的积分点状态。
+        for (Element* element : existing->elements()) initializeElementState(*element);
         return existing;
     }
-    nodeStore_.push_back(std::make_unique<Node>(id, x, y, z));
-    Node* n = nodeStore_.back().get();
-    // 局部ID = 压缩连续编号（即节点在 nodes_ 中的序号），仅存于模型级映射，
-    // 节点对象本身只保存 局部自由度->整体自由度 映射（globalDofs_）
+
+    // 同一网格里该 INP 标签已被另一个节点占用。
+    if (scoped)
+        throw std::invalid_argument("Duplicate INP node label in one mesh");
+
+    // 新节点会改变网格拓扑，先清除可能过期的自由度映射。
+    dofManager_.clear();
+
+    auto node = std::make_unique<Node>(id, inputId, x, y, z);
+    Node* n = node.get();
+
+    // 实例 Part 拥有实例节点；其他节点由模型统一拥有内存。
+    if (instance) part->ownNode(std::move(node));
+    else nodeStore_.push_back(std::move(node));
+
+    // 有 Part 时登记到其节点表；若实例已定位，立即变换新节点坐标。
+    if (part) part->addNode(n);
+    if (instance && instance->placementApplied_) instance->placeNode(*n);
+
+    // 模型级节点建立原始标签索引。
+    if (modelScope) modelNodesByInputId_.emplace(inputId, n);
+
+    // 模型索引只用于访问节点容器。节点自由度保持未编号，留给求解器初始化。
     const int localId = static_cast<int>(nodes_.size());
-    // 局部自由度 -> 整体自由度 映射（组装专用）：
-    // 整体自由度 = 局部ID * kMaxDof + 局部自由度分量
-    n->assignGlobalDofs(localId * Node::kMaxDof);
     nodes_.push_back(n);
-    localToGlobalId_.push_back(id);
     globalToLocalId_[id] = localId;
+
     return n;
 }
 
@@ -149,6 +231,14 @@ int FemModle::allocateNodeId() {
     while (findNode(nextNodeId_)) ++nextNodeId_;
     return nextNodeId_++;
 }
+
+void FemModle::recordInputNodeReference(int modelId, int inputId, const std::string& scope) {
+    if (!findNode(modelId)) {
+        const auto label = std::to_string(inputId);
+        missingInputNodeLabels_.insert_or_assign(modelId, scope.empty() ? label : scope + "." + label);
+    }
+}
+
 const Node* FemModle::findNode(int id) const {
     const auto it = globalToLocalId_.find(id);
     if (it == globalToLocalId_.end() || it->second < 0 ||
@@ -157,8 +247,15 @@ const Node* FemModle::findNode(int id) const {
 }
 
 int FemModle::globalIdOf(int localId) const {
-    return (localId >= 0 && localId < static_cast<int>(localToGlobalId_.size()))
-               ? localToGlobalId_[static_cast<size_t>(localId)] : -1;
+    return (localId >= 0 && static_cast<std::size_t>(localId) < nodes_.size())
+               ? nodes_[static_cast<std::size_t>(localId)]->getId() : -1;
+}
+
+std::vector<int> FemModle::localToGlobalIds() const {
+    std::vector<int> ids;
+    ids.reserve(nodes_.size());
+    for (const Node* node : nodes_) ids.push_back(node->getId());
+    return ids;
 }
 
 int FemModle::localIdOf(int globalId) const {
@@ -168,7 +265,15 @@ int FemModle::localIdOf(int globalId) const {
 
 // ---------------- 单元 ----------------
 void FemModle::registerElement(Element* elem) {
-    if (elem) elementPtrs_.push_back(elem);
+    if (!elem) return;
+    dofManager_.clear();
+    elementPtrs_.push_back(elem);
+}
+void FemModle::replaceElement(Element& previous, Element& replacement) {
+    const auto found = std::find(elementPtrs_.begin(), elementPtrs_.end(), &previous);
+    if (found == elementPtrs_.end()) throw std::logic_error("Element missing from model registry");
+    dofManager_.clear();
+    *found = &replacement;
 }
 Element* FemModle::findElement(int id) {
     for (Element* e : elementPtrs_) if (e && e->getId() == id) return e;
@@ -180,58 +285,225 @@ const Element* FemModle::findElement(int id) const {
 }
 
 // ---------------- Part ----------------
-Part& FemModle::createPart(const std::string& name) {
-    for (Part* p : parts_) if (p && p->name() == name) return *p;
-    partStore_.push_back(std::make_unique<Part>(name));
+Part& FemModle::createPart(const std::string& name, bool definition) {
+    if (auto* existing = findPart(name)) return *existing;
+    dofManager_.clear();
+    partStore_.push_back(std::make_unique<Part>(name, definition));
     Part* p = partStore_.back().get();
     p->setModel(this);
-    parts_.push_back(p);
-    assembly_->registerPart(p);
+    if (!definition) {
+        parts_.push_back(p);
+        assembly().registerPart(p);
+    }
     return *p;
 }
 Part* FemModle::findPart(const std::string& name) {
-    for (Part* p : parts_) if (p->name() == name) return p;
-    return nullptr;
+    const auto key = Abaqus_Reader::labelKey(name);
+    for (const auto& p : partStore_) if (Abaqus_Reader::labelKey(p->name()) == key) return p.get();
+    return assembly().findPart(name);
 }
+Instance& FemModle::createInstance(const std::string& name, const std::string& sourcePartName) {
+    std::string meshName = sourcePartName.empty() ? name : sourcePartName + "@" + name;
+    while (findPart(meshName)) meshName += '_';
+    auto mesh = std::make_unique<Part>(std::move(meshName));
+    mesh->setModel(this);
+    if (parts_.size() == parts_.capacity()) parts_.reserve(parts_.size() * 2 + 1);
+    dofManager_.clear();
+    auto& instance = assembly().registerInstance(name, std::move(mesh));
+    parts_.push_back(instance.part());
+    if (!sourcePartName.empty()) instance.setSourcePartName(sourcePartName);
+    return instance;
+}
+Part* FemModle::findInstancePart(const std::string& instanceName, const std::string& sourcePartName) const {
+    const auto* instance = assembly().findInstance(instanceName);
+    return instance && Abaqus_Reader::labelKey(instance->sourcePartName()) == Abaqus_Reader::labelKey(sourcePartName)
+               ? instance->part() : nullptr;
+}
+const Node* FemModle::findInstanceNode(const std::string& instance, const std::string& part, int id) const {
+    const auto* mesh = findInstancePart(instance, part);
+    return mesh ? mesh->findDeclaredNodeByInputId(id) : nullptr;
+}
+
 Part& FemModle::defaultPart() {
-    if (!parts_.empty()) return *parts_.back();
-    return createPart("PART-1");
+    if (!modelGeometryPart_) {
+        std::string name = "PART-1";
+        while (findPart(name)) name += '_';
+        modelGeometryPart_ = &createPart(name);
+    }
+    return *modelGeometryPart_;
 }
 
 // ---------------- 集合 ----------------
 NodeSet& FemModle::createNodeSet(const std::string& name) {
-    auto [it, _] = nodeSets_.try_emplace(name, NodeSet(name));
-    it->second.setOwner(this, Set::Scope::Model, name_);
-    return it->second;
+    return sets_.createNodeSet(name, this, Set::Scope::Model, name_);
 }
 ElementSet& FemModle::createElementSet(const std::string& name) {
-    auto [it, _] = elemSets_.try_emplace(name, ElementSet(name));
-    it->second.setOwner(this, Set::Scope::Model, name_);
-    return it->second;
+    return sets_.createElementSet(name, this, Set::Scope::Model, name_);
 }
 NodeSet* FemModle::findNodeSet(const std::string& name) {
-    auto it = nodeSets_.find(name);
-    return it == nodeSets_.end() ? nullptr : &it->second;
+    return sets_.findNodeSet(name);
 }
 ElementSet* FemModle::findElementSet(const std::string& name) {
-    auto it = elemSets_.find(name);
-    return it == elemSets_.end() ? nullptr : &it->second;
+    return sets_.findElementSet(name);
+}
+
+const Node* FemModle::modelNodeByInputId(int inputId) const {
+    const auto found = modelNodesByInputId_.find(inputId);
+    return found != modelNodesByInputId_.end() ? found->second : nullptr;
+}
+
+const Part* FemModle::setMemberPart(const Set& set, const Set::Member& member) const {
+    if (member.instance) return member.instance->part();
+    if (member.meshScope == Set::MeshScope::Assembly) return assembly().geometryPart();
+    if (member.meshScope == Set::MeshScope::Model) return modelGeometryPart_;
+    switch (set.scope()) {
+        case Set::Scope::Instance: {
+            const auto* instance = static_cast<const Instance*>(set.owner());
+            return instance ? instance->part() : nullptr;
+        }
+        case Set::Scope::Part: return static_cast<const Part*>(set.owner());
+        case Set::Scope::Assembly: return assembly().geometryPart();
+        case Set::Scope::Step:
+            return assembly().name().empty() && assembly().instances().empty()
+                       ? modelGeometryPart_ : assembly().geometryPart();
+        case Set::Scope::Model: return modelGeometryPart_;
+    }
+    return nullptr;
+}
+
+void FemModle::validateElementSet(const ElementSet& set) const {
+    set.requireResolved();
+    for (const auto& member : set.members()) {
+        const auto* part = setMemberPart(set, member);
+        if (!part || part->model() != this || !part->findElement(member.id)) {
+            const auto label = (member.instance ? member.instance->name() + "." : std::string{}) +
+                               std::to_string(member.id);
+            throw std::runtime_error("ELSET '" + set.name() + "' in '" + set.ownerName() +
+                                     "' references missing INP element " + label);
+        }
+    }
+}
+
+bool FemModle::elementSetContains(const ElementSet& set, const Element& element) const {
+    const auto* part = element.part();
+    if (!part || part->model() != this) return false;
+    const int id = element.getId();
+    if (part->instance() && set.contains(id, part->instance())) return true;
+    for (const auto scope : {Set::MeshScope::Owner, Set::MeshScope::Model, Set::MeshScope::Assembly}) {
+        const Set::Member member{id, nullptr, scope};
+        if (setMemberPart(set, member) == part && set.contains(member)) return true;
+    }
+    return false;
+}
+
+std::vector<const Node*> FemModle::resolveNodeSet(const NodeSet& set) const {
+    set.requireResolved();
+    std::vector<const Node*> result;
+    result.reserve(set.size());
+    std::unordered_set<const Node*> visited;
+    for (const auto& member : set.members()) {
+        const auto* part = setMemberPart(set, member);
+        const bool modelScope = !member.instance && (member.meshScope == Set::MeshScope::Model ||
+            (member.meshScope == Set::MeshScope::Owner &&
+             (set.scope() == Set::Scope::Model || (set.scope() == Set::Scope::Step &&
+              assembly().name().empty() && assembly().instances().empty()))));
+        const auto* node = modelScope ? modelNodeByInputId(member.id) :
+                           part ? part->findDeclaredNodeByInputId(member.id) : nullptr;
+        if (!node || findNode(node->getId()) != node)
+            throw std::runtime_error("NSET '" + set.name() + "' in '" + set.ownerName() +
+                "': missing INP node " + (member.instance ? member.instance->name() + "." : "") +
+                std::to_string(member.id));
+        if (visited.insert(node).second) result.push_back(node);
+    }
+    return result;
+}
+
+std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, const Step* step) const {
+    std::string label = Abaqus_Reader::trim(target);
+    const bool assemblyQualified = Abaqus_Reader::stripQualifier(label, assembly().name());
+    const auto separator = Abaqus_Reader::labelSeparator(label);
+    const auto* instance = separator == std::string::npos ? nullptr :
+                           assembly().findInstance(label.substr(0, separator));
+    if (instance) label.erase(0, separator + 1);
+
+    int id = 0;
+    const auto* first = label.data();
+    if (!label.empty() && label.front() == '+') ++first;
+    const auto* last = label.data() + label.size();
+    const auto parsed = std::from_chars(first, last, id);
+    if (parsed.ec == std::errc{} && parsed.ptr == last) {
+        const auto* geometry = assembly().geometryPart();
+        const bool assembled = assemblyQualified || !assembly().name().empty() || !assembly().instances().empty();
+        const auto* node = instance ? instance->findNode(id) :
+                           assembled ? (geometry ? geometry->findDeclaredNodeByInputId(id) : nullptr) :
+                                       modelNodeByInputId(id);
+        if (node) return {node};
+    } else if (instance) {
+        if (const auto* set = instance->findNodeSet(label)) return resolveNodeSet(*set);
+    } else {
+        if (!assemblyQualified && step) {
+            if (const auto* set = step->sets().findNodeSet(label)) return resolveNodeSet(*set);
+        }
+        if (const auto* set = assembly().sets().findNodeSet(label)) return resolveNodeSet(*set);
+        if (!assemblyQualified) {
+            if (const auto* set = sets_.findNodeSet(label)) return resolveNodeSet(*set);
+        }
+    }
+    throw std::runtime_error("Unknown INP node or NSET target '" + target + "'");
 }
 
 // ---------------- 材料 / 截面 ----------------
 Material& FemModle::addMaterial(std::unique_ptr<Material> mat) {
     Material& ref = *mat;
-    materials_[ref.name()] = std::move(mat);
+    const auto key = Abaqus_Reader::labelKey(ref.name());
+    const auto existing = materials_.find(key);
+    if (existing == materials_.end()) {
+        materials_.emplace(key, std::move(mat));
+        return ref;
+    }
+
+    const Material* previous = existing->second.get();
+    std::vector<Element*> affected;
+    for (Element* element : elementPtrs_) {
+        const auto* section = element->section();
+        if ((section && section->material() == previous) ||
+            std::any_of(element->integrationPoints().begin(), element->integrationPoints().end(),
+                        [previous](const auto* point) { return point && point->material() == previous; }))
+            affected.push_back(element);
+    }
+
+    // 旧历史状态依赖旧材料。先释放旧状态并更新截面，再销毁旧材料。
+    for (Element* element : affected) element->clearIntegrationPoints();
+    const auto rebind = [&](Section& section) {
+        if (section.material() == previous) section.setMaterial(&ref);
+    };
+    for (const auto& section : assembly().sectionDeclarations()) rebind(*section);
+    for (const Part* part : parts_) {
+        for (const auto& section : part->sectionStore_) rebind(*section);
+        for (const auto& entry : part->resolvedSections_) rebind(*entry.second);
+    }
+    for (const auto& part : partStore_)
+        if (part->isDefinition())
+            for (const auto& section : part->sectionStore_) rebind(*section);
+    existing->second = std::move(mat);
+    for (Element* element : affected) initializeElementState(*element);
     return ref;
 }
 Material* FemModle::findMaterial(const std::string& name) {
-    auto it = materials_.find(name);
+    auto it = materials_.find(Abaqus_Reader::labelKey(name));
     return it == materials_.end() ? nullptr : it->second.get();
 }
 Section& FemModle::addSection(std::unique_ptr<Section> sec) {
-    Section& ref = *sec;
-    sections_.push_back(std::move(sec));
-    return ref;
+    return assembly().addSectionDeclaration(std::move(sec));
+}
+
+std::vector<const Section*> FemModle::sections() const {
+    std::vector<const Section*> result;
+    for (const Part* part : parts_) {
+        const auto local = part->sections();
+        result.insert(result.end(), local.begin(), local.end());
+    }
+    return result;
 }
 
 void FemModle::addDataBlock(std::unique_ptr<AbaqusDataBlock> block) {
@@ -247,7 +519,9 @@ void FemModle::addMassScaling(std::unique_ptr<MassScaling> scaling) {
 }
 
 void FemModle::addInteraction(std::unique_ptr<InteractionObject> interaction) {
-    if (interaction) interactions_.push_back(std::move(interaction));
+    if (!interaction) return;
+    dofManager_.clear();
+    interactions_.push_back(std::move(interaction));
 }
 
 Orientation& FemModle::addOrientation(std::unique_ptr<Orientation> orientation) {
@@ -278,65 +552,152 @@ Load& FemModle::addLoad(std::unique_ptr<Load> load) {
 Step& FemModle::addStep(Step step) {
     stepStore_.push_back(std::make_unique<Step>(std::move(step)));
     Step* ptr = stepStore_.back().get();
+    ptr->setAssembly(assembly_.get());
+    ptr->sets().rebindOwner(ptr, Set::Scope::Step, ptr->name());
     steps_.push_back(ptr);
     return *ptr;
 }
 
 // ---------------- 拓扑绑定 ----------------
 void FemModle::buildTopology() {
+    dofManager_.clear();
     for (Node* n : nodes_) {
-        if (!n) continue;
         n->clearElements();
         n->setPart(nullptr);
     }
 
+    // 声明归属优先于通过单元邻接推断的归属，避免共享节点被另一 Part 抢占。
+    for (Part* part : parts_)
+        for (Node* node : part->declaredNodes())
+            if (!node->part()) node->setPart(part);
+
     for (Part* part : parts_) {
-        if (!part) continue;
         for (Element* elem : part->elements()) {
-            if (!elem) continue;
+            const auto count = connectivityNodeCount(elem->type());
+            if (!count.allows(elem->numNodes())) {
+                std::cerr << "[Assembly] WARNING: part '" << part->name() << "', element "
+                          << elem->getId() << " (" << elem->type() << ") requires "
+                          << count.minimum;
+                if (count.maximum > count.minimum) std::cerr << "-" << count.maximum;
+                if (count.maximum == 0) std::cerr << " or more";
+                std::cerr << " node(s), got " << elem->numNodes() << "\n";
+                elem->setNodePointers({});
+                continue;
+            }
             std::vector<Node*> ptrs;
             ptrs.reserve(elem->nodeIds().size());
             for (int nid : elem->nodeIds()) {
                 Node* n = findNode(nid);
-                if (!n)
-                    throw std::runtime_error("FemModle: element " + std::to_string(elem->getId())
-                                             + " references missing node " + std::to_string(nid));
+                if (!n) {
+                    std::cerr << "[Assembly] WARNING: part '" << part->name() << "', element "
+                              << elem->getId() << " (" << elem->type() << ") references missing ";
+                    const auto label = missingInputNodeLabels_.find(nid);
+                    if (label != missingInputNodeLabels_.end())
+                        std::cerr << "INP node " << label->second << " (model node " << nid << ")";
+                    else std::cerr << "model node " << nid;
+                    std::cerr << "\n";
+                    continue;
+                }
+                if (part->instance() && n->part() != part) {
+                    std::cerr << "[Assembly] WARNING: part '" << part->name() << "', element "
+                              << elem->getId() << " references a node outside its instance (model node "
+                              << nid << ")\n";
+                    continue;
+                }
                 ptrs.push_back(n);
             }
+            if (ptrs.size() != elem->nodeIds().size()) ptrs.clear();
             elem->setNodePointers(std::move(ptrs));
-            for (Node* n : elem->nodes()) {
-                if (n) n->addElement(elem);
-            }
+            for (Node* n : elem->nodes()) n->addElement(elem);
         }
         part->bindNodes();
     }
 }
 
 void FemModle::finalizeElements() {
+    for (auto* instance : assembly().instances()) instance->applyPlacement();
     buildTopology();
-    // 组装日志：单元-节点拓扑已绑定（指针 + 反向邻接）
-    std::cout << "[Assembly] topology bound: " << elementPtrs_.size() << " elements\n";
+    const auto bound = std::count_if(elementPtrs_.begin(), elementPtrs_.end(),
+                                     [](const Element* elem) { return elem->topologyBound(); });
+    std::cout << "[Assembly] topology bound: " << bound << "/"
+              << elementPtrs_.size() << " elements\n";
+
+    // 单元先释放积分点并解除旧绑定，Part 随后才释放上次生成的截面副本。
+    for (Element* element : elementPtrs_) {
+        element->clearIntegrationPoints();
+        element->setSection(nullptr);
+    }
+    const auto bindMaterial = [&](Section& section) {
+        if (!section.materialName().empty()) section.setMaterial(findMaterial(section.materialName()));
+    };
+    for (const auto& section : assembly().sectionDeclarations()) bindMaterial(*section);
+    for (Part* part : parts_) {
+        part->resolvedSections_.clear();
+        for (const auto& section : part->sectionStore_) bindMaterial(*section);
+    }
+
+    std::unordered_set<const ElementSet*> validatedSets;
+    const auto includes = [&](const ElementSet* set, const Element& element) {
+        if (!set) return false;
+        if (validatedSets.insert(set).second) validateElementSet(*set);
+        return elementSetContains(*set, element);
+    };
+    const auto matchesSection = [&](const Element& element, const Section& section) {
+        const Part* part = element.part();
+        const Instance* owner = part->instance();
+        auto name = section.elsetName();
+        const Instance* instance = section.instanceScope();
+        if (section.assemblyScoped() && !instance) Abaqus_Reader::stripQualifier(name, assembly().name());
+        const auto separator = Abaqus_Reader::labelSeparator(name);
+        if (!instance && section.assemblyScoped() && separator != std::string::npos)
+            instance = assembly().findInstance(name.substr(0, separator));
+        if (instance) {
+            if (instance != owner || instance->assembly() != &assembly()) return false;
+            const auto label = section.instanceScope() ? name : name.substr(separator + 1);
+            return includes(instance->findElementSet(label), element);
+        }
+        if (section.assemblyScoped()) {
+            return includes(assembly().sets().findElementSet(name), element);
+        }
+        const Part* scope = section.part();
+        if (scope && scope != part) return false;
+        const ElementSet* set = scope ? scope->findElementSet(name) : findElementSet(name);
+        // 兼容模型级截面直接引用 Part 集合的既有 INP 文件。
+        if (!set && !scope) set = part->findElementSet(name);
+        return includes(set, element);
+    };
+
+    // 完成截面匹配和集合校验后再写回单元，避免失败时留下部分绑定。
+    std::vector<const Section*> assignments;
+    assignments.reserve(elementPtrs_.size());
+    for (Element* elem : elementPtrs_) {
+        auto* part = elem->part();
+        const Section* resolved = nullptr;
+        int priority = 0;
+        const auto consider = [&](const auto& declarations) {
+            for (const auto& section : declarations) {
+                const int candidate = section->instanceScope() ? 4 : section->assemblyScoped() ? 3 :
+                                      section->part() ? 2 : 1;
+                if (candidate <= priority || !matchesSection(*elem, *section)) continue;
+                resolved = section.get();
+                priority = candidate;
+            }
+        };
+        consider(part->sectionStore_);
+        consider(assembly().sectionDeclarations());
+        assignments.push_back(resolved);
+    }
 
     int nResolved = 0;
-    for (Element* elem : elementPtrs_) {
-        for (auto& secPtr : sections_) {
-            // 泛化接口：经 Section 基类虚函数取 elset/厚度，材料以指针解析
-            if (!secPtr) continue;
-            const std::string& elset = secPtr->elsetName();
-            ElementSet* es = findElementSet(elset);
-            if (es && es->contains(elem->getId())) {
-                elem->setSection(secPtr.get());
-                // 截面 -> 材料指针解析（只做一次；名字来自 *SECTION, MATERIAL=）
-                if (!secPtr->material()) {
-                    Material* mat = findMaterial(secPtr->materialName());
-                    secPtr->setMaterial(mat);
-                }
-                if (Material* mat = secPtr->material())
-                    elem->initializeIntegrationPoints(*mat);
-                ++nResolved;
-                break;
-            }
+    for (std::size_t i = 0; i < elementPtrs_.size(); ++i) {
+        auto* elem = elementPtrs_[i];
+        const auto* resolved = assignments[i];
+        if (resolved) {
+            auto* part = elem->part();
+            elem->setSection(resolved->part() == part ? resolved : &part->resolveSection(*resolved));
+            ++nResolved;
         }
+        initializeElementState(*elem);
     }
     // 组装日志：截面/材料/积分点解析完成的单元数
     std::cout << "[Assembly] sections resolved: " << nResolved << "/"
@@ -345,38 +706,41 @@ void FemModle::finalizeElements() {
 
 // ---------------- 摘要 ----------------
 void FemModle::summary(std::ostream& os) const {
+    const auto writeWrapped = [&os](const std::string& label,
+                                    const std::vector<std::string>& values,
+                                    std::size_t columns = 6,
+                                    std::size_t continuationIndent = 5) {
+        os << label << " (" << values.size() << ")";
+        if (values.empty()) {
+            os << ": (none)\n";
+            return;
+        }
+        os << ":\n";
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i % columns == 0) os << std::string(continuationIndent, ' ');
+            os << values[i];
+            if (i % columns == columns - 1 || i + 1 == values.size()) os << "\n";
+            else os << "  ";
+        }
+    };
     os << "========== FEM Model Summary: " << name_ << " ==========\n";
     os << "[Nodes]      " << nodes_.size() << "\n";
     std::size_t assemblyNodeCount = 0;
-    for (const Node* n : nodes_) if (n && n->part() == nullptr) ++assemblyNodeCount;
+    for (const Node* n : nodes_)
+        if (n && (!n->part() || n->part() == assembly().geometryPart())) ++assemblyNodeCount;
     os << "[Assembly Nodes] " << assemblyNodeCount;
     os << "\n";
-    for (const Node* n : nodes_) {
-        if (!n || n->part() != nullptr) continue;
-        os << "   - node " << n->getId() << "  ("
-           << n->x() << ", " << n->y() << ", " << n->z() << ")";
-        std::vector<std::string> memberships;
-        for (const auto& kv : nodeSets_) {
-            if (kv.second.contains(n->getId())) memberships.push_back(kv.first);
-        }
-        if (!memberships.empty()) {
-            os << "  node sets:";
-            for (const auto& name : memberships) os << " " << name;
-        }
-        os << "\n";
-    }
-    os << "[Elements]   " << elementPtrs_.size() << "  (by type: ";
+    os << "[Elements]   " << elementPtrs_.size() << "\n";
     {
         std::map<std::string, int> byType;
         for (const Element* e : elementPtrs_) ++byType[e->type()];
-        bool first = true;
+        std::vector<std::string> typeItems;
+        typeItems.reserve(byType.size());
         for (auto& kv : byType) {
-            if (!first) os << ", ";
-            os << kv.first << "=" << kv.second;
-            first = false;
+            typeItems.push_back(kv.first + "=" + std::to_string(kv.second));
         }
+        writeWrapped("   element types", typeItems);
     }
-    os << ")\n";
     {
         int dimCount[4] = {0, 0, 0, 0};
         std::vector<int> catCount(Element::categoryCount(), 0);
@@ -393,6 +757,11 @@ void FemModle::summary(std::ostream& os) const {
         const auto shell = static_cast<std::size_t>(Element::Category::Shell);
         const auto beam = static_cast<std::size_t>(Element::Category::Beam);
         const auto cohesive = static_cast<std::size_t>(Element::Category::Cohesive);
+        const auto connector = static_cast<std::size_t>(Element::Category::Connector);
+        const auto mass = static_cast<std::size_t>(Element::Category::Mass);
+        const auto rotaryInertia = static_cast<std::size_t>(Element::Category::RotaryInertia);
+        const auto spring = static_cast<std::size_t>(Element::Category::Spring);
+        const auto rigid = static_cast<std::size_t>(Element::Category::Rigid);
         const auto gasket = static_cast<std::size_t>(Element::Category::Gasket);
         std::size_t rodCount = 0;
         for (const Element* element : elementPtrs_) {
@@ -402,8 +771,15 @@ void FemModle::summary(std::ostream& os) const {
            << "         - Shell: " << catCount[shell] << "\n"
            << "         - Beam: " << catCount[beam] << "\n"
            << "         - Rod/Truss: " << rodCount << "\n";
-        os << "     - Special Purpose: " << (catCount[cohesive] + catCount[gasket]) << "\n"
+        os << "     - Special Purpose: " << (catCount[cohesive] + catCount[connector] +
+                                              catCount[mass] + catCount[rotaryInertia] +
+                                              catCount[spring] + catCount[rigid] + catCount[gasket]) << "\n"
            << "         - Cohesive: " << catCount[cohesive] << "\n"
+           << "         - Connector: " << catCount[connector] << "\n"
+           << "         - Mass: " << catCount[mass] << "\n"
+           << "         - Rotary Inertia: " << catCount[rotaryInertia] << "\n"
+           << "         - Spring: " << catCount[spring] << "\n"
+           << "         - Rigid: " << catCount[rigid] << "\n"
            << "         - Gasket: " << catCount[gasket] << "\n";
         for (std::size_t i = 0; i < Element::categoryCount(); ++i) {
             const auto category = static_cast<Element::Category>(i);
@@ -411,6 +787,11 @@ void FemModle::summary(std::ostream& os) const {
                 category == Element::Category::Shell ||
                 category == Element::Category::Beam ||
                 category == Element::Category::Cohesive ||
+                category == Element::Category::Connector ||
+                category == Element::Category::Mass ||
+                category == Element::Category::RotaryInertia ||
+                category == Element::Category::Spring ||
+                category == Element::Category::Rigid ||
                 category == Element::Category::Gasket)
                 continue;
             os << "     - " << Element::categoryName(category)
@@ -445,10 +826,23 @@ void FemModle::summary(std::ostream& os) const {
         os << "             parts: " << parts_.size()
            << ", nodes: " << nodes_.size() << ", elements: " << elementPtrs_.size() << "\n";
     }
-    os << "[NodeSets]   " << nodeSets_.size() << "\n";
-    for (auto& kv : nodeSets_) os << "   - " << kv.first << " (" << kv.second.size() << " nodes)\n";
-    os << "[ElemSets]   " << elemSets_.size() << "\n";
-    for (auto& kv : elemSets_) os << "   - " << kv.first << " (" << kv.second.size() << " elems)\n";
+    std::vector<std::pair<std::string, const SetCollection*>> setScopes{{"Model", &sets_}};
+    for (const Part* part : parts_) setScopes.emplace_back("Part " + part->name(), &part->sets());
+    setScopes.emplace_back("Assembly " + assembly().name(), &assembly().sets());
+    for (const Instance* instance : assembly().instances())
+        setScopes.emplace_back("Instance " + instance->name(), &instance->sets());
+    for (const Step* step : steps_) setScopes.emplace_back("Step " + step->name(), &step->sets());
+    const auto writeSets = [&](const char* label, const char* unit, auto selectSets) {
+        std::size_t count = 0;
+        for (const auto& scope : setScopes) count += (scope.second->*selectSets)().size();
+        os << label << count << "\n";
+        for (const auto& scope : setScopes)
+            for (const auto& entry : (scope.second->*selectSets)())
+                os << "   - " << scope.first << ": " << entry.first << " ("
+                   << entry.second.size() << " " << unit << ")\n";
+    };
+    writeSets("[NodeSets]   ", "nodes", &SetCollection::nodeSets);
+    writeSets("[ElemSets]   ", "elems", &SetCollection::elementSets);
     os << "[Materials]  " << materials_.size() << "\n";
     for (auto& kv : materials_) {
         const Material* m = kv.second.get();
@@ -462,8 +856,9 @@ void FemModle::summary(std::ostream& os) const {
                << " (" << fm->viscosityValues().size() << " values)\n";
         }
     }
-    os << "[Sections]   " << sections_.size() << "\n";
-    for (auto& s : sections_) {
+    const auto modelSections = sections();
+    os << "[Sections]   " << modelSections.size() << "\n";
+    for (const auto* s : modelSections) {
         os << "   - " << s->kind() << "  elset='" << s->elsetName() << "'";
         if (!s->materialName().empty()) os << "  material=" << s->materialName();
         os << "\n";
@@ -516,10 +911,11 @@ void FemModle::summary(std::ostream& os) const {
         std::map<std::string, int> byType;
         for (const Element* e : p->elements())
             if (e) ++byType[e->type()];
-        os << "       element types:";
-        if (byType.empty()) os << " (none)";
-        for (const auto& kv : byType) os << "  " << kv.first << "=" << kv.second;
-        os << "\n";
+        std::vector<std::string> typeItems;
+        typeItems.reserve(byType.size());
+        for (const auto& kv : byType)
+            typeItems.push_back(kv.first + "=" + std::to_string(kv.second));
+        writeWrapped("       element types", typeItems, 6, 9);
 
         std::map<int, int> byDimension;
         std::size_t sectionBound = 0;
@@ -536,10 +932,11 @@ void FemModle::summary(std::ostream& os) const {
            << p->elements().size() << "\n";
 
         // 截面：Abaqus 允许 *SECTION 家族写在 *PART 内部，读取时挂到该零件
-        os << "       sections: " << p->sections().size();
-        if (p->sections().empty()) os << "  (none)";
+        const auto partSections = p->sections();
+        os << "       sections: " << partSections.size();
+        if (partSections.empty()) os << "  (none)";
         os << "\n";
-        for (const Section* sec : p->sections()) {
+        for (const Section* sec : partSections) {
             if (!sec) continue;
             os << "         - " << sec->kind() << "  elset='" << sec->elsetName() << "'";
             if (!sec->materialName().empty()) os << "  material=" << sec->materialName();
@@ -547,22 +944,18 @@ void FemModle::summary(std::ostream& os) const {
         }
 
         // 集合名（Abaqus 的集合名是零件局部的，这里按零件分开展示）
-        os << "       node sets (" << p->nodeSetNames().size() << "):";
-        if (p->nodeSetNames().empty()) os << "  (none)";
-        for (const auto& setName : p->nodeSetNames()) os << "  " << setName;
-        os << "\n";
-        os << "       element sets (" << p->elementSetNames().size() << "):";
-        if (p->elementSetNames().empty()) os << "  (none)";
-        for (const auto& setName : p->elementSetNames()) os << "  " << setName;
-        os << "\n";
+        writeWrapped("       node sets", p->nodeSetNames(), 6, 9);
+        writeWrapped("       element sets", p->elementSetNames(), 6, 9);
     }
     os << "[Assembly]   " << (assembly().name().empty() ? "(unnamed)" : assembly().name())
        << ", " << assembly().instances().size() << " instance(s)\n";
     for (const Instance* inst : assembly().instances()) {
         if (!inst) continue;
         os << "   - " << inst->name() << " -> part '"
-           << (inst->part() ? inst->part()->name() : std::string("(embedded)"))
-           << "'\n";
+           << inst->sourcePartName() << "'";
+        if (inst->part() && inst->part()->name() != inst->sourcePartName())
+            os << ", mesh '" << inst->part()->name() << "'";
+        os << "\n";
         if (inst->hasTranslation()) {
             const auto& t = inst->translation();
             os << "       translation: (" << t[0] << ", " << t[1]

@@ -12,8 +12,8 @@ namespace DGFEM {
 // 节点顺序: 1:(-1,-1) 2:(1,-1) 3:(1,1) 4:(-1,1)，逆时针
 //
 // 从 Element 派生；无数据成员，类型描述（维度/类别/VTK/积分点数）
-// 在构造函数里传给顶层基类。工厂 createElementByType
-// 对 CPS4/CPE4 等 4 节点平面实体四边形返回本类型；
+// 在构造函数里传给顶层基类。工厂 createElementByType 对 CPS4
+// 返回本类型；CPE4（平面应变）使用独立的 CPE4 类型。
 // 4 节点壳 S4/S4R 现由专门的 S4R 壳单元类承载（缩减积分口径不同）。
 class CPS4 : public Element {
 public:

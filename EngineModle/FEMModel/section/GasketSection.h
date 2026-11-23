@@ -8,6 +8,8 @@ class GasketBehavior;
 
 class GasketSection final : public Section {
 public:
+    std::unique_ptr<Section> clone() const override { return std::make_unique<GasketSection>(*this); }
+
     GasketSection(std::string elset, std::string behavior)
         : Section("GASKET SECTION"), elset_(std::move(elset)), behavior_(std::move(behavior)) {}
 

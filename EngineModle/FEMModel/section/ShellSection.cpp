@@ -4,6 +4,17 @@
 
 namespace DGFEM {
 
+std::unique_ptr<Section> ShellSection::clone() const {
+    auto copy = std::make_unique<ShellSection>(elsetName_, composite_);
+    static_cast<Section&>(*copy) = *this;
+    copy->setMaterialName(materialName_);
+    copy->setThickness(thickness_);
+    copy->setOffset(offset_);
+    copy->setOrientation(orientation_);
+    for (const auto* layer : layers_) copy->addLayer(*layer);
+    return copy;
+}
+
 ShellSection::ShellSection(std::string elsetName, std::string materialName, double thickness)
     : Section("SECTION_" + elsetName),
       elsetName_(std::move(elsetName)),

@@ -10,6 +10,8 @@ namespace DGFEM {
 // 实体截面：*SOLID SECTION，关联材料名 + 厚度（平面问题）
 class SolidSection : public Section {
 public:
+    std::unique_ptr<Section> clone() const override { return std::make_unique<SolidSection>(*this); }
+
     SolidSection(std::string elsetName, std::string materialName, double thickness);
 
     std::string kind() const override { return "SOLID SECTION"; }

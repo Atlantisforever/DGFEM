@@ -14,6 +14,8 @@ namespace DGFEM {
 // materialName() 恒为空——单元的材料来自其自身定义，与壳/实体不同。
 class SurfaceSection : public Section {
 public:
+    std::unique_ptr<Section> clone() const override { return std::make_unique<SurfaceSection>(*this); }
+
     explicit SurfaceSection(std::string elsetName)
         : Section("SURFACE SECTION"), elsetName_(std::move(elsetName)) {}
 

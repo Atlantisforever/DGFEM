@@ -1,10 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
+
+# CMake 3.25+ must use CMP0141 before project() to emit matching MSVC PDBs.
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT
+        "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>")
+endif()
+
 project(DGFEM LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    add_compile_options(/utf-8)
+    add_compile_options(/utf-8 /EHsc)
+    add_link_options("$<$<CONFIG:Debug>:/DEBUG>")
 endif()
 
 add_executable(DGFEM
@@ -30,6 +39,7 @@ add_executable(DGFEM
     Core/Contact.cpp
     Core/TimeControl.cpp
     Core/Step.cpp
+    Core/DofManager.cpp
     Core/Material.cpp
     Core/OutputFilter.cpp
     Core/ButterworthFilter.cpp
@@ -42,6 +52,7 @@ add_executable(DGFEM
     Core/Solver.cpp
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialFactory.cpp
     EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp    EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/HenckyHyperelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.cpp

@@ -1,13 +1,13 @@
 // ============================================================================
 // DGFEM main - program entry
 //
-// Pipeline (phase 2: model building only, no solving):
+// Pipeline (model and DOF preparation):
 //   1. Print the startup banner
 //   2. Get the inp file path (command line or interactive prompt)
 //   3. Load the Abaqus keyword (.inp) file into a FemModle (reader + factory)
 //   4. Print the model summary (what has been parsed and assembled)
 //   5. Write the initial mesh as a VTK file (gated by one control variable)
-//   6. Run the finite element computation (solver stage, currently a stub)
+//   6. Prepare DOFs through the model's run entry point
 //
 // Command line:
 //   DGFEM <file.inp> [-novtk | -vtk]
@@ -22,8 +22,9 @@
 //   3 = VTK file write failed
 //   4 = input file does not exist or is not a regular file
 //   5 = input file contains no model data
-//   future: non-zero codes from the solver stage once it is wired in
+//   6 = model run or DOF preparation failed
 // ============================================================================
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -41,11 +42,14 @@ namespace {
 #ifdef _WIN32
 // Original console text attributes (captured at startup, restored at exit).
 WORD g_consoleAttr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;  // gray
+HANDLE g_consoleHandle = INVALID_HANDLE_VALUE;
 
 // Remember the console's current text color so it can be restored on exit.
 void captureConsoleColor() {
-    CONSOLE_SCREEN_BUFFER_INFO info;
-    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
+    g_consoleHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (g_consoleHandle != nullptr && g_consoleHandle != INVALID_HANDLE_VALUE &&
+        GetConsoleScreenBufferInfo(g_consoleHandle, &info)) {
         g_consoleAttr = info.wAttributes;
     }
 }
@@ -53,7 +57,10 @@ void captureConsoleColor() {
 // Switch the console text color.
 // A safe no-op when stdout is redirected to a file (keeps captured logs clean).
 void setConsoleColor(WORD attr) {
-    SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), attr);
+    if (g_consoleHandle == nullptr || g_consoleHandle == INVALID_HANDLE_VALUE) return;
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (GetConsoleScreenBufferInfo(g_consoleHandle, &info))
+        SetConsoleTextAttribute(g_consoleHandle, attr);
 }
 
 #endif
@@ -78,20 +85,6 @@ void printBanner() {
  )";
     std::cout << std::endl;
     std::cout << "                    by TJAtlantis" << std::endl;
-}
-
-// ---------------------------------------------------------------------------
-// Run the finite element computation (solver stage).
-//
-// Placeholder for now - the solver is not wired in yet. When implemented,
-// this function must follow the same contract as every other stage:
-// return 0 on success (converged / completed) and a non-zero error code
-// on failure, so main can return the computation result immediately.
-// ---------------------------------------------------------------------------
-int runComputation(DGFEM::FemModle& model) {
-    (void)model;
-    std::cout << "[main] input verification complete; solver execution skipped\n";
-    return 0;
 }
 
 } // namespace
@@ -150,7 +143,7 @@ int main(int argc, char** argv) {
     }
 
     // Stop before entering the reader when the path itself is invalid.
-    {
+    try {
         std::error_code fsError;
         const std::filesystem::path inputFile(inpPath);
         if (!std::filesystem::exists(inputFile, fsError) ||
@@ -162,6 +155,9 @@ int main(int argc, char** argv) {
             std::cerr << "[main] input file is empty: " << inpPath << "\n";
             return 5;
         }
+    } catch (const std::exception& ex) {
+        std::cerr << "[main] invalid input path: " << ex.what() << "\n";
+        return 4;
     }
 
     // ---- Step 3: load the Abaqus keyword file into the model -----------------
@@ -186,7 +182,7 @@ int main(int argc, char** argv) {
     // control variable writeVtk is false (nothing is written then).
     if (writeVtk) {
 
-        const std::filesystem::path inp = std::filesystem::absolute(inpPath);
+        const auto& inp = model.inputFilePath();
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
         // Keep the verification file beside the input deck so that the INP
         // file and its generated VTK representation stay together.
@@ -203,13 +199,13 @@ int main(int argc, char** argv) {
 
     }
 
-    // ---- Step 6: run the computation (solver stage, currently a stub) ---------
-    // Runs only when every earlier stage succeeded; its return value decides
-    // whether the whole job reports success.
-    // Reserved solver interface. The computation implementation will be
-    // connected here later without changing the input pipeline above.
-    runComputation(model);
-
+    // ---- Step 6: enter the model's run entry point ---------------------------
+    try {
+        model.run();
+    } catch (const std::exception& error) {
+        std::cerr << "[main] model run failed: " << error.what() << "\n";
+        return 6;
+    }
 
     return 0;
 }

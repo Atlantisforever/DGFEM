@@ -16,13 +16,13 @@ public:
 class ConnectorElement : public SpecialElement {
 public:
     ConnectorElement(int id, const std::vector<int>& nodeIds)
-        : SpecialElement(id, "CONN3D2", nodeIds, Category::Structural, 3) {}
+        : SpecialElement(id, "CONN3D2", nodeIds, Category::Connector, nodeIds.size() == 1 ? 1 : 3) {}
 };
 
 class PointMassElement : public SpecialElement {
 public:
     PointMassElement(int id, std::string type, const std::vector<int>& nodeIds)
-        : SpecialElement(id, std::move(type), nodeIds, Category::Structural, 1) {}
+        : SpecialElement(id, std::move(type), nodeIds, Category::Mass, 1) {}
 };
 
 } // namespace DGFEM

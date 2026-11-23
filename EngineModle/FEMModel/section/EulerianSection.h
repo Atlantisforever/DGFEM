@@ -12,6 +12,8 @@ namespace DGFEM {
 // so the section itself only needs to retain the element-set scope.
 class EulerianSection final : public Section {
 public:
+    std::unique_ptr<Section> clone() const override { return std::make_unique<EulerianSection>(*this); }
+
     explicit EulerianSection(std::string elsetName)
         : Section("EULERIAN SECTION"), elsetName_(std::move(elsetName)) {}
 

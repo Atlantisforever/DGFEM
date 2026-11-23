@@ -1,0 +1,86 @@
+#include "MaterialFactory.h"
+
+#include "MaterialType/ElasticMaterial.h"
+#include "MaterialType/FluidMaterial.h"
+#include "MaterialType/HenckyHyperelasticMaterial.h"
+#include "MaterialType/HyperelasticMaterial.h"
+#include "MaterialType/MooneyRivlinMaterial.h"
+#include "MaterialType/NeoHookeanMaterial.h"
+#include "MaterialType/OgdenMaterial.h"
+#include "MaterialType/PlasticMaterial.h"
+
+namespace DGFEM {
+
+std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& definition,
+                                                  std::string& error) {
+    if (definition.name.empty()) {
+        error = "material has no name";
+        return nullptr;
+    }
+    if (!definition.errors.empty()) {
+        error = "invalid material definition";
+        for (const auto& issue : definition.errors) error += "; " + issue;
+        return nullptr;
+    }
+
+    const bool fluid = definition.hasEquationOfState || definition.hasViscosity;
+    const int constitutiveFamilies = static_cast<int>(fluid) +
+        static_cast<int>(definition.hyperelastic.has_value()) +
+        static_cast<int>(definition.plastic);
+    if (constitutiveFamilies > 1) {
+        error = "conflicting fluid, hyperelastic, and plastic material behaviors";
+        return nullptr;
+    }
+    if (definition.plastic && !definition.elastic) {
+        error = "*PLASTIC requires a supported *ELASTIC definition";
+        return nullptr;
+    }
+
+    std::unique_ptr<Material> material;
+    if (fluid) {
+        auto fluidMaterial = std::make_unique<FluidMaterial>(definition.name);
+        if (definition.hasEquationOfState)
+            fluidMaterial->setEquationOfState(definition.equationOfStateType,
+                                              definition.equationOfStateValues);
+        if (definition.hasViscosity)
+            fluidMaterial->setViscosity(definition.viscosityDefinition,
+                                        definition.viscosityValues);
+        material = std::move(fluidMaterial);
+    } else if (definition.hyperelastic) {
+        switch (*definition.hyperelastic) {
+        case MaterialDefinition::HyperelasticModel::Hencky:
+            material = std::make_unique<HenckyHyperelasticMaterial>(definition.name);
+            break;
+        case MaterialDefinition::HyperelasticModel::NeoHookean:
+            material = std::make_unique<NeoHookeanMaterial>(definition.name);
+            break;
+        case MaterialDefinition::HyperelasticModel::MooneyRivlin:
+            material = std::make_unique<MooneyRivlinMaterial>(definition.name);
+            break;
+        case MaterialDefinition::HyperelasticModel::Ogden:
+            material = std::make_unique<OgdenMaterial>(definition.name);
+            break;
+        case MaterialDefinition::HyperelasticModel::Generic:
+            material = std::make_unique<HyperelasticMaterial>(definition.name);
+            break;
+        }
+    } else if (definition.plastic) {
+        material = std::make_unique<PlasticMaterial>(definition.name);
+    } else if (definition.elastic) {
+        material = std::make_unique<ElasticMaterial>(definition.name,
+                                                     (*definition.elastic)[0],
+                                                     (*definition.elastic)[1]);
+    } else {
+        error = "no supported constitutive behavior was defined";
+        return nullptr;
+    }
+
+    if (definition.density) material->setDensity(*definition.density);
+    if (definition.elastic) {
+        material->setElastic((*definition.elastic)[0], (*definition.elastic)[1]);
+    }
+    material->setInputKeywords(definition.inputKeywords);
+    return material;
+}
+
+} // namespace DGFEM

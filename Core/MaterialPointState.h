@@ -23,7 +23,9 @@ class Material;
 //
 // 双向绑定：
 //   MaterialPointState -> Element  : element_（回程，Element::integrationPoints()[g] 指回来）
-//   MaterialPointState -> Material : material_（本点所用的本构）
+//   MaterialPointState -> Material : material_（本点所用的本构，模型持有）
+//   归属链：MaterialPointState -> Element -> Part -> Instance -> Assembly；
+//   生命周期由 Element 决定，Part/Instance 释放时随之失效。
 class MaterialPointState {
 public:
     static constexpr int kNumStrainComps = 6;   // 3D 预留 6 分量；平面/壳问题用前 3 个
@@ -33,8 +35,10 @@ public:
     MaterialPointState() = default;
     // 多态根：派生类（塑性状态、损伤状态等）经基类指针删除
     virtual ~MaterialPointState() = default;
-    MaterialPointState(const MaterialPointState&) = default;
-    MaterialPointState& operator=(const MaterialPointState&) = default;
+    // 积分点状态含有 Element/Material 非拥有回指针。禁止默认拷贝，
+    // 避免复制后仍指向原单元或原积分点的悬空/错误归属。
+    MaterialPointState(const MaterialPointState&) = delete;
+    MaterialPointState& operator=(const MaterialPointState&) = delete;
 
     // 派生类标识（供需要时经 dynamic_cast 之外的轻量路径区分状态种类）
     virtual const char* stateKind() const { return "MaterialPointState"; }
@@ -46,6 +50,9 @@ public:
     Element* element() const { return element_; }
     void     setOwner(Element* e, int localIndex) { element_ = e; localIndex_ = localIndex; }
     int      localIndex() const { return localIndex_; }
+    bool     bindingMatches(const Element* e, int localIndex) const {
+        return element_ == e && localIndex_ == localIndex;
+    }
 
     const Material* material() const { return material_; }
     void            setMaterial(const Material* m) { material_ = m; }
@@ -90,9 +97,10 @@ private:
     std::vector<double> stress_ = std::vector<double>(kNumStressComps, 0.0);
     std::vector<double> history_;                    // 历史变量（本积分点）
 
-    Element*        element_  = nullptr;   // 回程：所属单元
-    const Material* material_ = nullptr;   // 本点所用本构
-    int             localIndex_ = -1;      // 单元内积分点号
+    // 类间联络。分配积分点时由 Element::allocateIntegrationPoints() 建立。
+    Element*        element_  = nullptr;   // 非拥有回指，持有本积分点的单元
+    const Material* material_ = nullptr;   // 非拥有引用，模型持有的本构材料，与单元截面一致
+    int             localIndex_ = -1;      // 本点在 element_->integrationPoints() 中的下标
 
     double detJ_ = 0.0;                    // 雅可比行列式 |J|
     std::array<double, 3> naturalCoords_ = {0.0, 0.0, 0.0};   // 积分点自然坐标

@@ -1,5 +1,7 @@
 #include "Element.h"
 
+#include <unordered_map>
+
 #include "Node.h"
 #include "Material.h"
 #include "MaterialPointState.h"
@@ -62,6 +64,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace DGFEM {
@@ -75,7 +78,9 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
     const std::string t = type_;
     // 几何形状只由单元拓扑决定；按“一维 -> 二维 -> 三维”顺序匹配，
     // 避免同一类型被前面的分支抢先命中（如 COH3D6 是楔形而非三角形）。
-    if (t == "MASS" || t == "ROTARYI") geometryShape_ = GeometryShape::Vertex1;
+    if (t == "MASS" || t == "ROTARYI" || t == "SPRING1" ||
+        (t == "CONN3D2" && nodeIds_.size() == 1))
+        geometryShape_ = GeometryShape::Vertex1;
     else if (t == "T2D2" || t == "T3D2" || t == "B21" || t == "B31" ||
              t == "SPRING1" || t == "SPRING2" || t == "SPRINGA" ||
              t == "CONN3D2") geometryShape_ = GeometryShape::Line2;
@@ -112,7 +117,70 @@ const char* Element::geometryShapeName() const {
 }
 
 Element::~Element() {
+    clearIntegrationPoints();
+}
+
+void Element::clearIntegrationPoints() {
     for (MaterialPointState* p : integrationPoints_) delete p;
+    integrationPoints_.clear();
+}
+
+bool Element::integrationPointsValid() const {
+    for (std::size_t g = 0; g < integrationPoints_.size(); ++g) {
+        const MaterialPointState* point = integrationPoints_[g];
+        if (!point || !point->bindingMatches(this, static_cast<int>(g)) || !point->material())
+            return false;
+    }
+    return true;
+}
+
+std::optional<ElementDofLayout> Element::dofLayout() const {
+    enum class Components { Plane, Space, PlaneBeam, SpaceFrame, Rotation };
+    struct LayoutSpec { int nodeCount; Components components; };
+    using C = Components;
+    static const std::unordered_map<std::string, LayoutSpec> layouts{
+        {"CPS3", {3, C::Plane}}, {"CPS4", {4, C::Plane}}, {"CPS4R", {4, C::Plane}},
+        {"CPS6", {6, C::Plane}}, {"CPS8", {8, C::Plane}}, {"CPS8R", {8, C::Plane}},
+        {"CPE3", {3, C::Plane}}, {"CPE4", {4, C::Plane}}, {"CPE4R", {4, C::Plane}},
+        {"CPE6", {6, C::Plane}}, {"CPE8", {8, C::Plane}}, {"CPE8R", {8, C::Plane}},
+        {"CAX3", {3, C::Plane}}, {"CAX4", {4, C::Plane}}, {"CAX4R", {4, C::Plane}},
+        {"CAX6", {6, C::Plane}}, {"CAX8", {8, C::Plane}}, {"CAX8R", {8, C::Plane}},
+        {"C3D4", {4, C::Space}}, {"C3D5", {5, C::Space}}, {"C3D6", {6, C::Space}},
+        {"C3D8", {8, C::Space}}, {"C3D8R", {8, C::Space}}, {"C3D8I", {8, C::Space}},
+        {"C3D10", {10, C::Space}}, {"C3D10M", {10, C::Space}}, {"C3D15", {15, C::Space}},
+        {"C3D20", {20, C::Space}}, {"C3D20R", {20, C::Space}},
+        // EC3D8R is an 8-node Eulerian solid with translational DOFs 1, 2, 3.
+        {"EC3D8R", {8, C::Space}},
+        {"T2D2", {2, C::Plane}}, {"T2D3", {3, C::Plane}},
+        {"T3D2", {2, C::Space}}, {"T3D3", {3, C::Space}},
+        {"B21", {2, C::PlaneBeam}}, {"B22", {3, C::PlaneBeam}},
+        {"B31", {2, C::SpaceFrame}}, {"B32", {3, C::SpaceFrame}}, {"B33", {2, C::SpaceFrame}},
+        {"S3", {3, C::SpaceFrame}}, {"S3R", {3, C::SpaceFrame}},
+        {"S4", {4, C::SpaceFrame}}, {"S4R", {4, C::SpaceFrame}}, {"S8R", {8, C::SpaceFrame}},
+        // Abaqus surface facets have translational DOFs 1, 2, 3 (no nodal rotations).
+        {"SFM3D3", {3, C::Space}}, {"SFM3D4", {4, C::Space}}, {"SFM3D4R", {4, C::Space}},
+        {"SFM3D6", {6, C::Space}}, {"SFM3D8", {8, C::Space}}, {"SFM3D8R", {8, C::Space}},
+        {"COH2D4", {4, C::Plane}}, {"COH2D6", {6, C::Plane}},
+        {"COH3D6", {6, C::Space}}, {"COH3D8", {8, C::Space}},
+        {"GK3D2", {2, C::Space}}, {"GK3D6", {6, C::Space}}, {"GK3D8", {8, C::Space}},
+        {"GK3D12M", {12, C::Space}}, {"GK3D18", {18, C::Space}},
+        {"MASS", {1, C::Space}}, {"ROTARYI", {1, C::Rotation}},
+        {"SPRINGA", {2, C::Space}},
+    };
+    const auto spec = layouts.find(type());
+    if (spec == layouts.end() || spec->second.nodeCount != numNodes()) return std::nullopt;
+
+    const auto count = static_cast<std::size_t>(numNodes());
+    using N = Node;
+    switch (spec->second.components) {
+        case C::Plane: return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy});
+        case C::Space: return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofUz});
+        case C::PlaneBeam: return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofRz});
+        case C::SpaceFrame: return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofUz,
+                                                                     N::kDofRx, N::kDofRy, N::kDofRz});
+        case C::Rotation: return ElementDofLayout::uniform(count, {N::kDofRx, N::kDofRy, N::kDofRz});
+    }
+    return std::nullopt;
 }
 
 const char* Element::categoryName(Category category) {
@@ -122,6 +190,11 @@ const char* Element::categoryName(Category category) {
     case Category::Shell: return "Shell";
     case Category::Beam: return "Beam";
     case Category::Cohesive: return "Cohesive";
+    case Category::Connector: return "Connector";
+    case Category::Mass: return "Mass";
+    case Category::RotaryInertia: return "Rotary Inertia";
+    case Category::Spring: return "Spring";
+    case Category::Rigid: return "Rigid";
     case Category::Thermal: return "Thermal";
     case Category::Acoustic: return "Acoustic";
     case Category::Electromagnetic: return "Electromagnetic";
@@ -136,19 +209,22 @@ const char* Element::categoryName(Category category) {
 
 std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat) {
     const size_t count = numGaussPoints_ > 0 ? static_cast<size_t>(numGaussPoints_) : size_t{0};
-    for (MaterialPointState* p : integrationPoints_) delete p;
-    integrationPoints_.assign(count, nullptr);
-    for (size_t g = 0; g < count; ++g) {
-        // 状态类型由材料的多态工厂决定（弹性材料返回 ElasticMaterialPointState）
-        std::unique_ptr<MaterialPointState> s = mat.createPointState();
-        if (!s) {
-            integrationPoints_.resize(g);
-            return integrationPoints_;
+    clearIntegrationPoints();
+    integrationPoints_.reserve(count);
+    try {
+        for (size_t g = 0; g < count; ++g) {
+            // 状态类型由材料的多态工厂决定（弹性材料返回 ElasticMaterialPointState）
+            auto state = mat.createPointState();
+            if (!state) throw std::runtime_error("material returned a null integration point state");
+            state->setHistorySize(mat.historySize());
+            state->setMaterial(&mat);
+            state->setOwner(this, static_cast<int>(g));
+            integrationPoints_.push_back(state.get());
+            state.release();
         }
-        s->setHistorySize(mat.historySize());
-        s->setMaterial(&mat);
-        s->setOwner(this, static_cast<int>(g));
-        integrationPoints_[g] = s.release();
+    } catch (...) {
+        clearIntegrationPoints();
+        throw;
     }
     return integrationPoints_;
 }
@@ -248,15 +324,62 @@ Spec specFor(const std::string& t, int nn) {
 }
 } // namespace
 
+ElementNodeCount connectivityNodeCount(const std::string& type) {
+    static const std::unordered_map<std::string, ElementNodeCount> counts{
+        {"MASS", {1, 1}}, {"ROTARYI", {1, 1}}, {"SPRING1", {1, 1}},
+        {"CONN3D2", {1, 2}}, {"SPRING2", {2, 2}}, {"SPRINGA", {2, 2}},
+        {"B21", {2, 2}}, {"B22", {3, 3}}, {"B31", {2, 3}},
+        {"B32", {3, 4}}, {"B33", {2, 3}},
+        {"T2D2", {2, 2}}, {"T3D2", {2, 2}}, {"T2D3", {3, 3}}, {"T3D3", {3, 3}},
+        {"CPS3", {3, 3}}, {"CPS4", {4, 4}}, {"CPS4R", {4, 4}}, {"CPS6", {6, 6}},
+        {"CPS8", {8, 8}}, {"CPS8R", {8, 8}},
+        {"CPE3", {3, 3}}, {"CPE4", {4, 4}}, {"CPE4H", {4, 4}}, {"CPE4R", {4, 4}},
+        {"CPE6", {6, 6}}, {"CPE8", {8, 8}}, {"CPE8R", {8, 8}},
+        {"CAX3", {3, 3}}, {"CAX4", {4, 4}}, {"CAX4R", {4, 4}}, {"CAX4RT", {4, 4}},
+        {"CAX6", {6, 6}}, {"CAX8", {8, 8}}, {"CAX8R", {8, 8}},
+        {"C3D4", {4, 4}}, {"C3D4E", {4, 4}}, {"C3D5", {5, 5}}, {"C3D6", {6, 6}},
+        {"C3D8", {8, 8}}, {"C3D8R", {8, 8}}, {"C3D8T", {8, 8}}, {"C3D8P", {8, 8}},
+        {"C3D10", {10, 10}}, {"C3D10H", {10, 10}}, {"C3D15", {15, 15}}, {"C3D15R", {15, 15}},
+        {"C3D20", {20, 20}}, {"C3D20R", {20, 20}},
+        {"S3", {3, 3}}, {"S3R", {3, 3}}, {"S4", {4, 4}}, {"S4R", {4, 4}},
+        {"S6", {6, 6}}, {"S8", {8, 8}}, {"S8R", {8, 8}}, {"S9", {9, 9}},
+        {"R3D3", {3, 3}}, {"R3D4", {4, 4}},
+        {"COH2D4", {4, 4}}, {"COH2D6", {6, 6}}, {"COH3D6", {6, 6}},
+        {"COH3D8", {8, 8}}, {"COH3D15", {15, 15}},
+        {"GK3D2", {2, 2}}, {"GK3D6", {6, 6}}, {"GK3D6N", {6, 6}}, {"GK3D8", {8, 8}},
+        {"GK3D8N", {8, 8}}, {"GK3D12M", {12, 12}}, {"GK3D12MN", {12, 12}},
+        {"GK3D18", {18, 18}}, {"GK3D18N", {18, 18}}, {"GK3D6T", {6, 6}}, {"GK3D6TN", {6, 6}},
+        {"GK3D8T", {8, 8}}, {"GK3D8TN", {8, 8}}, {"GKPE4", {4, 4}}, {"GKPE6", {6, 6}},
+        {"GKPS4", {4, 4}}, {"GKPS4N", {4, 4}}, {"GKPS6", {6, 6}}, {"GKPS6N", {6, 6}},
+        {"AC1D2", {2, 2}}, {"AC3D8", {8, 8}}, {"ACIN3D8", {8, 8}},
+        {"DC1D2", {2, 2}}, {"DC2D4", {4, 4}}, {"EMC2D3", {3, 3}},
+        {"EMC3D8", {8, 8}}, {"EC3D8R", {8, 8}},
+    };
+    const auto found = counts.find(type);
+    return found != counts.end() ? found->second : ElementNodeCount{1, 0};
+}
+
 std::unique_ptr<Element> createElementByType(const std::string& type, int id,
                                               const std::vector<int>& nodeIds) {
     const std::string t = upper(type);
     const int nn = static_cast<int>(nodeIds.size());
-    if (nn < 1) return nullptr;
-    if ((t == "S4R" || t == "S4") && nn == 4)
-        return std::make_unique<S4R>(id, nodeIds, t, t == "S4R");
-    if ((t == "CPS4" || t == "CPE4") && nn == 4)
-        return std::make_unique<CPS4>(id, nodeIds, t);    if (t == "C3D4" && nn == 4) return std::make_unique<C3D4>(id, nodeIds);
+    const auto count = connectivityNodeCount(t);
+    if (!count.allows(nn)) {
+        // 保留输入单元供拓扑诊断，避免派生类用不完整的连接关系初始化。
+        const Spec sp = specFor(t, count.minimum);
+        return std::make_unique<GenericElement>(id, t, nodeIds, sp.dimension, sp.category,
+                                                sp.vtkType, sp.numGauss);
+    }
+    // Abaqus S4 与 S4R 是不同积分形式；共用实现类，但保留各自类型和积分方案。
+    if (t == "S4R" && nn == 4)
+        return std::make_unique<S4R>(id, nodeIds, t, true);  // 1 点缩减积分
+    if (t == "S4" && nn == 4)
+        return std::make_unique<S4>(id, nodeIds);            // 独立的全积分壳单元实现
+    if (t == "CPS4" && nn == 4)
+        return std::make_unique<CPS4>(id, nodeIds);
+    if (t == "CPE4" && nn == 4)
+        return std::make_unique<CPE4>(id, nodeIds);
+    if (t == "C3D4" && nn == 4) return std::make_unique<C3D4>(id, nodeIds);
     if (t == "C3D5" && nn == 5) return std::make_unique<C3D5>(id, nodeIds);
     if (t == "C3D6" && nn == 6) return std::make_unique<C3D6>(id, nodeIds);
     if (t == "C3D8" && nn == 8) return std::make_unique<C3D8>(id, nodeIds);
@@ -294,7 +417,7 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
     if (t == "CONN3D2" && nn == 2) return std::make_unique<CONN3D2>(id, nodeIds);
     if (t == "MASS" && nn == 1) return std::make_unique<MASS>(id, nodeIds);
     if (t == "ROTARYI" && nn == 1) return std::make_unique<ROTARYI>(id, nodeIds);
-    if (t == "SPRING1" && nn == 2) return std::make_unique<SPRING1>(id, nodeIds);
+    if (t == "SPRING1" && nn == 1) return std::make_unique<SPRING1>(id, nodeIds);
     if (t == "SPRING2" && nn == 2) return std::make_unique<SPRING2>(id, nodeIds);
     if (t == "SPRINGA" && nn == 2) return std::make_unique<SPRINGA>(id, nodeIds);
     if (t == "R3D3" && nn == 3) return std::make_unique<R3D3>(id, nodeIds);
@@ -319,7 +442,6 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
     if (t == "GKPS6") return std::make_unique<GKPS6>(id, nodeIds);
     if (t == "GKPS6N") return std::make_unique<GKPS6N>(id, nodeIds);
 
-    if (t == "S4R" || t == "S4") return nullptr;
     if (!t.empty() && t[0] == 'B' && nn >= 2) {
         const Spec sp = specFor(t, nn);
         return std::make_unique<BeamElement>(id, t, nodeIds, sp.vtkType, sp.numGauss);

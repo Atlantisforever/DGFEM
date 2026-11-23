@@ -25,6 +25,8 @@ namespace DGFEM {
 //   GENERAL/ARBITRARY: {A, I11, I12, I22, J, ...}
 class BeamSection : public Section {
 public:
+    std::unique_ptr<Section> clone() const override { return std::make_unique<BeamSection>(*this); }
+
     enum class Shape {
         General, Arbitrary, Box, Circ, Hex, I, L,
         Pipe, Rect, ThickPipe, Trapezoid, Elbow

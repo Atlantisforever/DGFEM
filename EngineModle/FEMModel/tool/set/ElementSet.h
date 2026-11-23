@@ -13,6 +13,7 @@ public:
     ElementSet() = default;
     explicit ElementSet(std::string name) : Set(std::move(name)) {}
 
+    // 成员编号沿用 INP 单元号；实例限定成员同时保存 Instance。
     const char* kind() const override { return "ELSET"; }
 };
 

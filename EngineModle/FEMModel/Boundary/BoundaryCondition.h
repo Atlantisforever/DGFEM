@@ -31,14 +31,14 @@ public:
     virtual std::string kind() const = 0;
 
 private:
-    std::string target_;
+    std::string target_; // 类间联络。原始 INP 目标由 FemModle::resolveNodeTarget() 解析为节点
     int firstDof_ = 1;
     int lastDof_  = 1;
     double value_ = 0.0;
-    std::string amplitudeName_;   // AMPLITUDE= 引用的幅值曲线名
-    std::string assemblyName_;
-    std::string instanceName_;
-    std::string setName_;
+    std::string amplitudeName_; // AMPLITUDE= 引用模型持有的幅值曲线
+    std::string assemblyName_;  // 目标所属总装的名称
+    std::string instanceName_;  // 目标中的实例限定名
+    std::string setName_;       // 目标中的集合名
 };
 
 // 位移边界条件：*BOUNDARY, TYPE=DISPLACEMENT（默认类型）

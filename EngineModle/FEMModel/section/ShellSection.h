@@ -48,6 +48,7 @@ public:
     ShellSection& operator=(const ShellSection&) = delete;
 
     std::string kind() const override { return "SHELL SECTION"; }
+    std::unique_ptr<Section> clone() const override;
 
     const std::string& elsetName() const override { return elsetName_; }
     const std::string& materialName() const override { return materialName_; }

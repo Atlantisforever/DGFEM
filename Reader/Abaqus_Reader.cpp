@@ -6,8 +6,6 @@
 #include "../Core/Instance.h"
 #include "../Core/Element.h"
 #include "../Core/Section.h"
-#include "../Core/Material.h"
-#include "../Core/AbaqusDataBlock.h"
 #include "../Core/ButterworthFilter.h"
 #include "../Core/ChebyshevFilter.h"
 #include "../Core/OutputOperatorFilter.h"
@@ -16,14 +14,6 @@
 #include "../EngineModle/FEMModel/Interaction/Contact/ContactObjects.h"
 #include "../EngineModle/FEMModel/Interaction/Binding/BindingObjects.h"
 #include "../EngineModle/FEMModel/Interaction/InteractionFactory.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/HenckyHyperelasticMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.h"
-#include "../EngineModle/FEMModel/Materials/MaterialType/FluidMaterial.h"
 #include "../EngineModle/FEMModel/section/SolidSection.h"
 #include "../EngineModle/FEMModel/section/ShellSection.h"
 #include "../EngineModle/FEMModel/section/BeamSection.h"
@@ -34,6 +24,8 @@
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -43,16 +35,62 @@
 
 namespace DGFEM {
 
+namespace {
+bool parseSetId(const std::string& value, int& id);
+
+bool validateGeometryBlocks(const std::vector<KeywordRecord>& records, bool& hasAssembly) {
+    enum class Block { Model, Part, Assembly, Instance };
+    Block block = Block::Model;
+    bool inStep = false;
+    const auto invalid = [](const std::string& message) {
+        std::cerr << "[Abaqus_Reader] ERROR: " << message << '\n';
+        return false;
+    };
+    // 先校验几何块边界，避免错误作用域污染随后读取的节点和集合。
+    for (const auto& record : records) {
+        const auto& key = record.name;
+        if (key == "PART" || key == "ASSEMBLY") {
+            if (block != Block::Model || inStep)
+                return invalid("*" + key + " must appear outside geometry blocks and analysis steps");
+            if (key == "PART") {
+                block = Block::Part;
+            } else {
+                if (hasAssembly) return invalid("multiple *ASSEMBLY blocks");
+                hasAssembly = true;
+                block = Block::Assembly;
+            }
+        } else if (key == "INSTANCE") {
+            if (block != Block::Assembly) return invalid("*INSTANCE must appear directly inside *ASSEMBLY");
+            block = Block::Instance;
+        } else if (key == "END INSTANCE") {
+            if (block != Block::Instance) return invalid("unmatched *END INSTANCE");
+            block = Block::Assembly;
+        } else if (key == "END PART" || key == "END ASSEMBLY") {
+            const auto expected = key == "END PART" ? Block::Part : Block::Assembly;
+            if (block == Block::Instance && expected == Block::Assembly)
+                return invalid("missing *END INSTANCE before *END ASSEMBLY");
+            if (block != expected) return invalid("unmatched *" + key);
+            block = Block::Model;
+        } else if (key == "STEP" || key == "END STEP") {
+            if (block != Block::Model) return invalid("unclosed geometry block before *" + key);
+            inStep = key == "STEP";
+        }
+    }
+    return block == Block::Model || invalid("unclosed geometry block at end of file");
+}
+}
+
 Abaqus_Reader::~Abaqus_Reader() = default;
 
 bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
+    firstElementLogEmitted_ = false;
     std::ifstream in(path);
     if (!in) {
         std::cerr << "[Abaqus_Reader] cannot open file: " << path << "\n";
         return false;
     }
 
-    // 第一遍：切分为 KeywordRecord 序列
+    //第一遍：切分为 KeywordRecord 序列
     std::vector<KeywordRecord> records;
     std::string line;
     std::size_t lineNumber = 0;
@@ -90,6 +128,7 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
 
     // 第二遍：按 Abaqus 出现顺序处理
     Context ctx;
+    if (!validateGeometryBlocks(records, ctx.hasAssembly)) return false;
     for (const auto& rec : records) {
         // 一个异常关键字不能中断整个文件的模型构造。保留关键字上下文，
         // 输出可定位的错误并继续读取后续块，保证批量算例不会因单个
@@ -107,18 +146,18 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         }
     }
 
-    // 拓扑绑定 + 截面/材料/积分点装配。
-    // 泛化程序需健壮：因未支持关键字（如 *NGEN/*ELGEN）导致节点缺失时，
-    // 记录告警并保留已构建的部分模型，而不是让异常中断整个读取流程。
-    try {
-    // 阶段四输入验证只检查关键字和模型对象读取。
-    // 拓扑装配与积分点初始化留给实际求解阶段，避免未支持单元
-    // 在纯读取批处理中触发数值装配路径。
-    } catch (const std::exception& ex) {
-        std::cerr << "[Abaqus_Reader] WARNING: model assembly incomplete: "
-                  << ex.what() << "\n";
-    }
+    // *MATERIAL has no explicit end keyword; finalize its accumulated definition at EOF.
+    finalizeCurrentMaterial(model, ctx);
 
+    const auto recordReferences = [&](const NodeIdMap& ids, const std::string& scope) {
+        for (const auto& [inputId, modelId] : ids)
+            model.recordInputNodeReference(modelId, inputId, scope);
+    };
+    recordReferences(ctx.modelNodeIds, {});
+    recordReferences(ctx.assemblyNodeIds, model.assembly().name());
+    // 源定义 Part 的节点保持局部号，不进入 partNodeIdMap，因此这里只遍历计算网格。
+    for (const auto& [part, ids] : ctx.partNodeIdMap)
+        recordReferences(ids, part->instance() ? part->instance()->name() : part->name());
 
     // 幅值引用校验：*BOUNDARY/*CLOAD/*DLOAD 的 AMPLITUDE= 引用必须已有定义。
     // 目标对象可能在模型级（*STEP 之前）或分析步内，两处都要检查。
@@ -144,7 +183,13 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
 
 void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string& k = rec.name;
-    if (ctx.awaitingAnalysis && ctx.currentStepIndex >= 0 && k != "END STEP") {
+    if (ctx.discardInstance) {
+        // 无效实例的节点、单元和集合不能落进 Assembly 作用域。
+        if (k == "END INSTANCE") ctx.discardInstance = false;
+        return;
+    }
+    if (ctx.awaitingAnalysis && ctx.currentStepIndex >= 0 &&
+        k != "END STEP" && k != "NSET" && k != "ELSET") {
         if (k == "BUCKLE") {
             Step& st = ensureStep(model, ctx);
             st.setType(Step::Type::Buckle);
@@ -176,6 +221,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
         }
         ctx.awaitingAnalysis = false;
     }
+    // 每条 KeywordRecord 在这里按关键字分派；各 handler 由对应的 INP 关键字触发。
     if      (k == "HEADING")        handleHeading(rec, model);
     else if (k == "PART")           handlePart(rec, model, ctx);
     else if (k == "NODE")           handleNode(rec, model, ctx);
@@ -198,8 +244,6 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "SURFACE SECTION") handleSurfaceSection(rec, model, ctx);
     else if (k == "EULERIAN SECTION") handleEulerianSection(rec, model, ctx);
     else if (k == "FILTER") handleFilter(rec, model, ctx);
-    else if (k == "EOS") model.addDataBlock(std::make_unique<EosBlock>(rec.rawLines));
-    else if (k == "VISCOSITY") model.addDataBlock(std::make_unique<ViscosityBlock>(rec.rawLines));
     else if (k == "FIXED MASS SCALING") handleFixedMassScaling(rec, model, ctx);
     else if (k == "BULK VISCOSITY") handleBulkViscosity(rec, model, ctx);
     else if (k == "SURFACE" || k == "SURFACE INTERACTION" || k == "CONTACT" ||
@@ -217,16 +261,13 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
              k == "CONNECTOR ELASTICITY" || k == "CONNECTOR FRICTION" ||
              k == "CONNECTOR DAMAGE" || k == "CONNECTOR STOP" || k == "CONNECTOR LOCK" ||
              k == "CONNECTOR DAMPING" || k == "CONNECTOR ACTUATION") handleInteraction(rec, model, ctx);
-    else if (k == "CONTACT INCLUSIONS") model.addDataBlock(std::make_unique<ContactInclusionsBlock>(rec.rawLines));
-    else if (k == "CONTACT EXCLUSIONS") model.addDataBlock(std::make_unique<ContactExclusionsBlock>(rec.rawLines));
-    else if (k == "CONTACT PROPERTY ASSIGNMENT") model.addDataBlock(std::make_unique<ContactPropertyAssignmentBlock>(rec.rawLines));
     else if (k == "ORIENTATION")   handleOrientation(rec, model);
     else if (k == "BOUNDARY")       handleBoundary(rec, model, ctx);
     else if (k == "CLOAD")          handleCload(rec, model, ctx);
     else if (k == "DLOAD" || k == "DSLOAD") handleDload(rec, model, ctx);
     else if (k == "AMPLITUDE")      handleAmplitude(rec, model);
     else if (k == "ASSEMBLY")       handleAssembly(rec, model, ctx);
-    else if (k == "END ASSEMBLY")   handleEndAssembly(rec, model);
+    else if (k == "END ASSEMBLY")   handleEndAssembly(rec, model, ctx);
     else if (k == "INSTANCE")       handleInstance(rec, model, ctx);
     else if (k == "END INSTANCE")   handleEndInstance(rec, model, ctx);
     else if (k == "STEP")           handleStep(rec, model, ctx);
@@ -236,35 +277,30 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "NODE OUTPUT")    handleNodeOutput(rec, model, ctx);
     else if (k == "ELEMENT OUTPUT") handleElementOutput(rec, model, ctx);
     else if (k == "ENERGY OUTPUT")  handleEnergyOutput(rec, model, ctx);
-    else if (k == "END PART")       { ctx.currentPart = nullptr; resetNodeIdScope(ctx); }
+    else if (k == "END PART")       ctx.currentPart = nullptr;
     else if (k == "END STEP") {
         // Close the current Abaqus step so following model-level keywords
         // cannot accidentally inherit its boundary/load ownership.
         ctx.currentStepIndex = -1;
+        ctx.currentOutputRequestIndex = -1;
         ctx.awaitingAnalysis = false;
     }
     else if (k == "PREPRINT" || k == "RESTART" ||
              k == "NODE FILE" || k == "EL FILE" || k == "NODE PRINT" ||
              k == "EL PRINT" || k == "ENERGY PRINT" || k == "FREQUENCY" ||
              k == "MODAL" || k == "STEADY STATE" || k == "STEADY" ||
-             k == "ORIENTATION" || k == "DISTRIBUTION" || k == "SURFACE" ||
-             k == "SURFACE INTERACTION" || k == "BEAM GENERAL SECTION" ||
-             k == "TRANSFORM" || k == "COUPLING" || k == "KINEMATIC" ||
-             k == "DISTRIBUTING" || k == "EQUATION" || k == "MPC" ||
-             k == "RIGID BODY" || k == "RIGID" || k == "TIE" || k == "CONTACT" ||
-             k == "CONTACT PAIR" || k == "DAMAGE INITIATION" ||
-             k == "DAMAGE EVOLUTION" || k == "INITIAL CONDITIONS" ||
+             k == "DISTRIBUTION" || k == "BEAM GENERAL SECTION" ||
+             k == "TRANSFORM" || k == "RIGID" ||
+             k == "INITIAL CONDITIONS" ||
              k == "STEADY STATE DYNAMICS" || k == "BUCKLE" ||
              k == "COUPLED TEMPERATURE-DISPLACEMENT" || k == "BASE MOTION" ||
              k == "SPRING" || k == "CONNECTOR" || k == "MASS" ||
              k == "INERTIA" || k == "ROTARY INERTIA" || k == "INITIAL" ||
              k == "TEMPERATURE" || k == "EXPANSION" || k == "BASE" ||
              k == "PARAMETER" || k == "NFILL" || k == "NCOPY" ||
-             k == "PLASTIC" || k == "VISCOELASTIC" || k == "CREEP" ||
+             k == "VISCOELASTIC" || k == "CREEP" ||
              k == "CONDUCTIVITY" || k == "SPECIFIC HEAT" || k == "DAMAGE" ||
-             k == "USER" || k == "COUPLED" || k == "KINEMATIC" ||
-             k == "ENERGY" || k == "DAMAGE" ||
-             k == "BULK VISCOSITY") {
+             k == "USER" || k == "COUPLED" || k == "ENERGY") {
         // 已知但本阶段不产生模型对象的结构/求解参数关键字：保留但不报错
     }
     else {
@@ -281,120 +317,125 @@ void Abaqus_Reader::handleHeading(const KeywordRecord& rec, FemModle& model) {
 
 void Abaqus_Reader::handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "PART-1");
-    ctx.currentPart = &model.createPart(name);
-    // 每个 *PART 的节点编号都从 1 重新开始，进入部件即开启新的编号作用域。
-    resetNodeIdScope(ctx);
+    ctx.currentPart = &model.createPart(name, ctx.hasAssembly);
 }
 
 // ---- 节点编号命名空间 ------------------------------------------------
-int Abaqus_Reader::globalNodeIdFor(FemModle& model, Context& ctx, int localId) {
-    const auto it = ctx.nodeIdMap.find(localId);
-    if (it != ctx.nodeIdMap.end()) return it->second;
+Abaqus_Reader::NodeIdMap& Abaqus_Reader::nodeIdMap(Context& ctx, const Instance* instance) {
+    if (!instance) instance = ctx.currentInstance;
+    Part* part = instance ? instance->part() : ctx.currentPart;
+    if (part) return ctx.partNodeIdMap[part];
+    return ctx.inAssembly ? ctx.assemblyNodeIds : ctx.modelNodeIds;
+}
+
+int Abaqus_Reader::globalNodeIdFor(FemModle& model, Context& ctx, int localId,
+                                  const Instance* instance) {
+    // 调用时机：计算网格节点/连接需要模型编号时；源定义 Part 的节点不调用此函数。
+    auto& ids = nodeIdMap(ctx, instance);
+    const auto it = ids.find(localId);
+    if (it != ids.end()) return it->second;
+    // 定义 Part 的节点走 Part::addDefinitionNode()，不会进入这张全局表。
     const int globalId = model.allocateNodeId();
-    ctx.nodeIdMap.emplace(localId, globalId);
-    ctx.nodeIdReverseMap.emplace(globalId, localId);
-    if (ctx.currentPart) ctx.partNodeIdMap[ctx.currentPart].emplace(localId, globalId);
+    ids.emplace(localId, globalId);
+    const Instance* owner = instance ? instance : ctx.currentInstance;
+    Set::MeshScope scope = Set::MeshScope::Model;
+    if (owner || ctx.currentPart) {
+        scope = Set::MeshScope::Owner;
+    } else if (ctx.inAssembly) {
+        scope = Set::MeshScope::Assembly;
+    }
+    ctx.nodeReferences.emplace(globalId, Set::Member{localId, owner, scope});
     return globalId;
 }
 
-int Abaqus_Reader::lookupGlobalNodeId(const Context& ctx, int localId) const {
-    const auto it = ctx.nodeIdMap.find(localId);
-    return it != ctx.nodeIdMap.end() ? it->second : localId;
-}
-
-void Abaqus_Reader::resetNodeIdScope(Context& ctx) {
-    ctx.nodeIdMap.clear();
-    ctx.nodeIdReverseMap.clear();
-}
-
-void Abaqus_Reader::applyInstancePlacement(const Instance& instance, Part& part,
-                                           Context& ctx) {
-    if (!instance.hasTranslation() && !instance.hasRotation()) return;
-    // 同一部件被多次实例化时，节点是共享的，无法用一套坐标表达多个位置。
-    // 只应用第一次定位，其余给出告警，避免静默丢失信息。
-    if (!ctx.placedParts.insert(&part).second) {
-        std::cerr << "[Abaqus_Reader] WARNING: part '" << part.name()
-                  << "' is instantiated more than once; placement of instance '"
-                  << instance.name() << "' ignored\n";
+// 触发时机：*NODE 的有效数据行，或 *NGEN 生成的每个中间节点。
+// 源定义 Part 保存局部模板节点；其他作用域创建计算节点并使用模型全局编号。
+void Abaqus_Reader::createInputNode(FemModle& model, Context& ctx, int id, double x, double y, double z) {
+    // 触发条件：从 *NODE 数据行或 *NGEN 生成节点进入本函数，且当前处于源 *PART 块。
+    // 源定义 Part 只保存模板网格：节点号保持 INP 局部号，不参与全局编号。
+    // 装配阶段由 copyInstanceMesh() 为实例副本重新分配全局号。
+    if (ctx.currentPart && ctx.currentPart->isDefinition()) {
+        ctx.currentPart->addDefinitionNode(id, x, y, z);
         return;
     }
-
-    // 用轴心点 a、方向（b-a）和角度构造旋转矩阵 R（Rodrigues 公式）
-    double R[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
-    if (instance.hasRotation()) {
-        const auto& ax = instance.rotationAxis();
-        double len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
-        if (len > 0.0) {
-            const double ux = ax[0] / len, uy = ax[1] / len, uz = ax[2] / len;
-            const double pi = 3.14159265358979323846;
-            const double th = instance.rotationAngle() * pi / 180.0;
-            const double c = std::cos(th), s = std::sin(th), k = 1.0 - c;
-            R[0][0] = k * ux * ux + c;      R[0][1] = k * ux * uy - s * uz; R[0][2] = k * ux * uz + s * uy;
-            R[1][0] = k * ux * uy + s * uz; R[1][1] = k * uy * uy + c;      R[1][2] = k * uy * uz - s * ux;
-            R[2][0] = k * ux * uz - s * uy; R[2][1] = k * uy * uz + s * ux; R[2][2] = k * uz * uz + c;
-        }
-    }
-
-    // Abaqus：先平移、后转动（*INSTANCE 手册原话：
-    // "If both translation and rotation are specified, translation is applied before rotation"）。
-    // 因此 x' = R * (x + t - a) + a；只有平移时 R = I，退化为 x + t。
-    const auto& a = instance.rotationPoint();
-    const auto& t = instance.translation();
-    for (Node* n : part.nodes()) {
-        if (!n) continue;
-        const double x = n->x() + t[0] - a[0];
-        const double y = n->y() + t[1] - a[1];
-        const double z = n->z() + t[2] - a[2];
-        n->setCoords(R[0][0] * x + R[0][1] * y + R[0][2] * z + a[0],
-                     R[1][0] * x + R[1][1] * y + R[1][2] * z + a[1],
-                     R[2][0] * x + R[2][1] * y + R[2][2] * z + a[2]);
-    }
-    std::cout << "[Assembly] placement applied to part '" << part.name()
-              << "' (" << part.nodes().size() << " nodes)\n";
-    if (instance.hasTranslation()) {
-        const auto& t = instance.translation();
-        std::cout << "           translation: (" << t[0] << ", " << t[1]
-                  << ", " << t[2] << ")\n";
-    }
-    if (instance.hasRotation()) {
-        const auto& point = instance.rotationPoint();
-        const auto& axis = instance.rotationAxis();
-        std::cout << "           rotation: " << instance.rotationAngle()
-                  << " deg @ (" << point[0] << ", " << point[1]
-                  << ", " << point[2] << ")\n"
-                  << "           axis: (" << axis[0] << ", " << axis[1]
-                  << ", " << axis[2] << ")\n";
-    }
-    if (!instance.hasTranslation() && !instance.hasRotation())
-        std::cout << "           placement: identity\n";
+    // 触发条件：当前节点不属于源定义 Part（例如普通 Part、实例内嵌几何、
+    // Assembly 直属几何或模型级节点）；从 *NODE 数据行或 *NGEN 插值节点到达此处。
+    const int nodeId = globalNodeIdFor(model, ctx, id);
+    // 实例、普通 Part、Assembly 直属几何统一由 elementPart() 解析归属；
+    // 三者都不在时才是模型级节点（没有归属 Part）。
+    Part* part = ctx.currentInstance || ctx.currentPart || ctx.inAssembly ? &elementPart(model, ctx) : nullptr;
+    model.addNode(nodeId, x, y, z, id, part);
 }
 
+// 触发时机：处理节点/单元等需要确定几何归属的关键字时，由对应 handler 调用。
+Part& Abaqus_Reader::elementPart(FemModle& model, const Context& ctx) {
+    if (ctx.currentPart) return *ctx.currentPart;
+    if (ctx.currentInstance) return *ctx.currentInstance->part();
+    if (!ctx.inAssembly) return model.defaultPart();
+    auto& assembly = model.assembly();
+    if (!assembly.geometryPart()) {
+        std::string name = "ASSEMBLY-GEOMETRY";
+        while (model.findPart(name)) name += '_';
+        assembly.setGeometryPart(&model.createPart(name));
+    }
+    return *assembly.geometryPart();
+}
+
+// 触发时机：*INSTANCE 指定 PART= 且源定义 Part 找到后，由 handleInstance() 调用。
+// 此处将源 Part 的局部模板复制为实例计算网格，并为副本分配全局节点号。
+Instance& Abaqus_Reader::copyInstanceMesh(FemModle& model, Context& ctx, const Part& source,
+    const std::string& name) {
+    auto& instance = model.createInstance(name, source.name());
+    auto& InstaPart = *instance.part();
+    InstaPart.inheritSectionsFrom(source);
+    InstaPart.inheritSetsFrom(source);
+    for (const Node* node : source.declaredNodes()) {
+        const int cloneId = globalNodeIdFor(model, ctx, node->externalId(), &instance);
+        const auto& input = node->inputCoordinates();
+        model.addNode(cloneId, input[0], input[1], input[2], node->externalId(), &InstaPart);
+    }
+    for (const Element* element : source.elements()) {
+        std::vector<int> connectivity;
+        connectivity.reserve(element->nodeIds().size());
+        // 源 Part 的连接使用 INP 标签。缺失节点仍保留可诊断的实例引用。
+        for (int id : element->nodeIds())
+            connectivity.push_back(globalNodeIdFor(model, ctx, id, &instance));
+        auto InsEle = createElementByType(element->type(), element->getId(), connectivity);
+        InsEle->setConnectorGroundAtFirstEnd(element->connectorGroundAtFirstEnd());
+        InsEle->setHourglassControl(element->hourglassControl());
+        InstaPart.addElement(std::move(InsEle));
+    }
+    return instance;
+}
+
+// 触发时机：processKeyword() 遇到 *NODE；每条有效数据行调用 createInputNode()。
 void Abaqus_Reader::handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string nsetName = rec.option("NSET");
-    if (!nsetName.empty() && ctx.currentPart)
-        ctx.currentPart->addNodeSet(nsetName);
+    NodeSet* set = nsetName.empty() ? nullptr : &createNodeSet(model, ctx, nsetName);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 3) continue;
         int id = 0; double x = 0, y = 0, z = 0;
         if (!parseInt(f[0], id) || !parseDouble(f[1], x) || !parseDouble(f[2], y)) continue;
         if (f.size() > 3) parseDouble(f[3], z);
-        // Abaqus 节点号是部件局部的 -> 翻译成模型内唯一的全局编号
-        const int globalId = globalNodeIdFor(model, ctx, id);
-        Node* node = model.addNode(globalId, x, y, z);
-        if (ctx.currentPart) ctx.currentPart->addNode(node);
-        if (!nsetName.empty()) model.createNodeSet(nsetName).add(globalId);
+        // 当前关键字块的每个有效节点数据行都进入统一创建入口；
+        // 是否需要转成全局号由 createInputNode() 根据 Part 角色决定。
+        createInputNode(model, ctx, id, x, y, z);
+        if (set) addSetId(ctx, *set, id, nullptr);
     }
 }
 
+// 触发时机：processKeyword() 遇到 *NGEN；端点有效时，对每个中间节点调用 createInputNode()。
 void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     // Generate linearly interpolated nodes from the Abaqus endpoint syntax
     // first, last, increment. This covers the common generated-node examples
     // while preserving the same model-level node ownership as *NODE.
-    const bool generate = rec.hasOption("GENERATE");
+    if (rec.hasOption("LINE")) { recordUnknown(rec); return; }
     const std::string nsetName = rec.option("NSET");
-    if (!nsetName.empty() && ctx.currentPart)
-        ctx.currentPart->addNodeSet(nsetName);
+    NodeSet* set = nsetName.empty() ? nullptr : &createNodeSet(model, ctx, nsetName);
+    // 定义 Part 在自己的局部网格里查端点；其他作用域用全局号映射。
+    const bool definition = ctx.currentPart && ctx.currentPart->isDefinition();
+    const NodeIdMap* ids = definition ? nullptr : &nodeIdMap(ctx);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 2) continue;
@@ -402,64 +443,130 @@ void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Contex
         if (!parseInt(f[0], first) || !parseInt(f[1], last)) continue;
         if (f.size() > 2) parseInt(f[2], increment);
         if (increment == 0) continue;
-        // 端点与生成节点都使用局部编号，先翻译到全局编号空间
-        Node* a = model.findNode(lookupGlobalNodeId(ctx, first));
-        Node* b = model.findNode(lookupGlobalNodeId(ctx, last));
+        const Node* a = nullptr;
+        const Node* b = nullptr;
+        if (definition) {
+            a = ctx.currentPart->findDeclaredNodeByInputId(first);
+            b = ctx.currentPart->findDeclaredNodeByInputId(last);
+        } else {
+            const auto firstId = ids->find(first);
+            const auto lastId = ids->find(last);
+            if (firstId == ids->end() || lastId == ids->end()) continue;
+            a = model.findNode(firstId->second);
+            b = model.findNode(lastId->second);
+        }
         if (!a || !b) continue;
         const int count = (last - first) / increment;
         if (count <= 0) continue;
+        if (set) addSetId(ctx, *set, first, nullptr);
         for (int i = 1; i < count; ++i) {
             const int id = first + i * increment;
-            const int globalId = globalNodeIdFor(model, ctx, id);
             const double t = static_cast<double>(i) / static_cast<double>(count);
-            Node* node = model.addNode(globalId,
-                                       a->x() + t * (b->x() - a->x()),
-                                       a->y() + t * (b->y() - a->y()),
-                                       a->z() + t * (b->z() - a->z()));
-            if (!nsetName.empty()) model.createNodeSet(nsetName).add(globalId);
-            if (ctx.currentPart) ctx.currentPart->addNode(node);
+            createInputNode(model, ctx, id,
+                            a->x() + t * (b->x() - a->x()),
+                            a->y() + t * (b->y() - a->y()),
+                            a->z() + t * (b->z() - a->z()));
+            if (set) addSetId(ctx, *set, id, nullptr);
         }
+        if (set) addSetId(ctx, *set, last, nullptr);
     }
-    (void)generate;
 }
 
+// 触发时机：processKeyword() 遇到 *ELEMENT；每条有效连接数据在当前 Part 创建单元。
 void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string type = toUpper(rec.option("TYPE", "CPS4"));
     const std::string elsetName = rec.option("ELSET");
-    Part& part = ctx.currentPart ? *ctx.currentPart : model.defaultPart();
-    if (!elsetName.empty() && ctx.currentPart)
-        ctx.currentPart->addElementSet(elsetName);
-    int created = 0, skipped = 0;
-    for (const auto& line : rec.rawLines) {
-        const auto f = splitComma(line);
-        if (f.size() < 2) continue;
+    Part& part = elementPart(model, ctx);
+    // 定义 Part 的连接就是同 Part 的局部节点号，无需全局翻译。
+    const bool definition = part.isDefinition();
+    ElementSet* set = elsetName.empty() ? nullptr : &createElementSet(model, ctx, elsetName);
+    const auto count = connectivityNodeCount(type);
+    const auto hasNode = [](const std::string& field) { return !field.empty(); };
+    int created = 0;
+    int skipped = 0;
+
+    // 每条 *ELEMENT 数据行对应一个单元；行尾逗号可能表示连接数据续行。
+    for (std::size_t row = 0; row < rec.rawLines.size(); ++row) {
+        auto f = splitComma(rec.rawLines[row]);
         int id = 0;
-        if (!parseInt(f[0], id)) continue;
+        if (!parseSetId(f.front(), id)) continue;
+        int slots = static_cast<int>(std::count_if(f.begin() + 1, f.end(), hasNode));
+        // 连接器第二端留空时表示接地，行尾逗号在这里不是续行标记。
+        while (type != "CONN3D2" && row + 1 < rec.rawLines.size() && rec.rawLines[row].back() == ',' &&
+               (count.maximum == 0 || slots < count.maximum)) {
+            f.pop_back();
+            const auto tail = splitComma(rec.rawLines[++row]);
+            slots += static_cast<int>(std::count_if(tail.begin(), tail.end(), hasNode));
+            f.insert(f.end(), tail.begin(), tail.end());
+        }
         std::vector<int> conn;
+        conn.reserve(static_cast<std::size_t>(slots));
+        bool validConnectivity = true;
+        // 解析单元连接节点：普通节点号属于当前 Part/网格；
+        // Assembly 级连接单元（例如 CONN3D2）也可用 InstanceName.NodeId 跨实例连接。
         for (size_t i = 1; i < f.size(); ++i) {
+            if (f[i].empty()) continue;
             int nid = 0;
-            // 单元连接里的节点号同样是部件局部编号
-            if (parseInt(f[i], nid)) conn.push_back(lookupGlobalNodeId(ctx, nid));
+            if (parseSetId(f[i], nid)) {
+                // 纯数字节点号按当前网格解释；定义 Part 保留局部号，
+                // 计算网格则映射为模型全局号。
+                conn.push_back(definition ? nid : globalNodeIdFor(model, ctx, nid));
+                continue;
+            }
+            // 非纯数字标签尝试按 Assembly 实例限定格式解析，
+            // 例如 Left.10 与 Right.20 可作为同一连接单元的两端。
+            std::string qualified = f[i];
+            stripQualifier(qualified, model.assembly().name());
+            const auto separator = labelSeparator(qualified);
+            const Instance* instance = ctx.inAssembly && separator != std::string::npos
+                ? model.assembly().findInstance(qualified.substr(0, separator)) : nullptr;
+            if (instance && instance->part() && parseSetId(qualified.substr(separator + 1), nid)) {
+                // 跨实例引用必须通过指定实例的局部号映射到模型全局号。
+                conn.push_back(globalNodeIdFor(model, ctx, nid, instance));
+                continue;
+            }
+            // 无法解析的连接节点会使当前单元整行作废，避免生成不完整单元。
+            std::cerr << "[Abaqus_Reader] WARNING: element " << id << " in '" << part.name()
+                      << "' has invalid node reference '" << f[i] << "'\n";
+            validConnectivity = false;
+            break;
+        }
+        if (!validConnectivity) {
+            ++skipped;
+            continue;
         }
         auto elem = createElementByType(type, id, conn);
-        if (!elem) { ++skipped; continue; }
+        if (!elem) {
+            ++skipped;
+            continue;
+        }
+        if (elem->category() == Element::Category::Connector && conn.size() == 1)
+            elem->setConnectorGroundAtFirstEnd(f.size() > 1 && f[1].empty());
         part.addElement(std::move(elem));
-        if (!elsetName.empty()) model.createElementSet(elsetName).add(id);
+        if (set) addSetId(ctx, *set, id, nullptr);
         ++created;
     }
-    std::cout << "[Abaqus_Reader] ELEMENT type=" << type
-              << " created=" << created << (skipped ? " skipped=" + std::to_string(skipped) : "") << "\n";
+    if (created > 0) {
+        if (!firstElementLogEmitted_) {
+            std::cout << "[Abaqus_Reader]\n";
+            firstElementLogEmitted_ = true;
+        }
+        std::cout << "ELEMENT type=" << type
+                  << " created=" << created
+                  << (skipped ? " skipped=" + std::to_string(skipped) : "") << "\n";
+    }
 }
 
+// 触发时机：processKeyword() 遇到 *ELGEN；根据已读入的种子单元生成后续单元。
 void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     // Expand a seed element using Abaqus' first, number, element-increment,
     // node-increment form. The generated elements keep the seed type and
     // receive translated connectivity, which covers line and regular-grid
     // example meshes without introducing solver-specific state.
-    Part& part = ctx.currentPart ? *ctx.currentPart : model.defaultPart();
+    Part& part = elementPart(model, ctx);
+    const bool definition = part.isDefinition();
     const std::string elsetName = rec.option("ELSET");
-    if (!elsetName.empty() && ctx.currentPart)
-        ctx.currentPart->addElementSet(elsetName);
+    ElementSet* set = elsetName.empty() ? nullptr : &createElementSet(model, ctx, elsetName);
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 2) continue;
@@ -467,8 +574,8 @@ void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Conte
         if (!parseInt(f[0], first) || !parseInt(f[1], number) || number < 1) continue;
         if (f.size() > 2) parseInt(f[2], elemIncrement);
         if (f.size() > 3) parseInt(f[3], nodeIncrement);
+        if (elemIncrement <= 0) continue; // 生成单元不能覆盖当前仍在使用的种子单元。
         Element* seed = part.findElement(first);
-        if (!seed) seed = model.findElement(first);
         if (!seed) continue;
         const std::vector<int> seedConn = seed->nodeIds();
         for (int i = 1; i < number; ++i) {
@@ -476,59 +583,242 @@ void Abaqus_Reader::handleElgen(const KeywordRecord& rec, FemModle& model, Conte
             std::vector<int> conn;
             conn.reserve(seedConn.size());
             for (int nid : seedConn) {
-                // seedConn 是全局编号：先还原为局部编号，加上节点增量后再翻译回去
-                const auto rev = ctx.nodeIdReverseMap.find(nid);
-                const int local = rev != ctx.nodeIdReverseMap.end() ? rev->second : nid;
-                conn.push_back(lookupGlobalNodeId(ctx, local + i * nodeIncrement));
+                if (definition) {
+                    // 定义 Part 的连接是局部号，直接加节点增量。
+                    conn.push_back(nid + i * nodeIncrement);
+                    continue;
+                }
+                // 其他作用域存的是全局号：先还原为局部号，加上增量后再翻译回去。
+                const auto rev = ctx.nodeReferences.find(nid);
+                const int local = rev != ctx.nodeReferences.end() ? rev->second.id : nid;
+                conn.push_back(globalNodeIdFor(model, ctx, local + i * nodeIncrement));
             }
             auto elem = createElementByType(seed->type(), id, conn);
             if (!elem) continue;
+            elem->setConnectorGroundAtFirstEnd(seed->connectorGroundAtFirstEnd());
             part.addElement(std::move(elem));
-            if (!elsetName.empty()) model.createElementSet(elsetName).add(id);
+            if (set) addSetId(ctx, *set, id, nullptr);
         }
+    }
+}
+
+// ---- Part / Instance / Assembly / Step / Model 集合 -----------------------
+NodeSet& Abaqus_Reader::createNodeSet(FemModle& model, const Context& ctx,
+                                      const std::string& name) {
+    if (auto* instance = ctx.currentInstance)
+        return instance->sets().createNodeSet(name, instance, Set::Scope::Instance, instance->name());
+    if (ctx.currentPart) return ctx.currentPart->createNodeSet(name);
+    if (ctx.inAssembly) {
+        auto& assembly = model.assembly();
+        return assembly.sets().createNodeSet(name, &assembly, Set::Scope::Assembly, assembly.name());
+    }
+    if (ctx.currentStepIndex >= 0) {
+        auto* step = model.steps()[static_cast<std::size_t>(ctx.currentStepIndex)];
+        return step->sets().createNodeSet(name, step, Set::Scope::Step, step->name());
+    }
+    return model.createNodeSet(name);
+}
+
+ElementSet& Abaqus_Reader::createElementSet(FemModle& model, const Context& ctx,
+                                            const std::string& name) {
+    if (auto* instance = ctx.currentInstance)
+        return instance->sets().createElementSet(name, instance, Set::Scope::Instance, instance->name());
+    if (ctx.currentPart) return ctx.currentPart->createElementSet(name);
+    if (ctx.inAssembly) {
+        auto& assembly = model.assembly();
+        return assembly.sets().createElementSet(name, &assembly, Set::Scope::Assembly, assembly.name());
+    }
+    if (ctx.currentStepIndex >= 0) {
+        auto* step = model.steps()[static_cast<std::size_t>(ctx.currentStepIndex)];
+        return step->sets().createElementSet(name, step, Set::Scope::Step, step->name());
+    }
+    return model.createElementSet(name);
+}
+
+namespace {
+bool parseSetId(const std::string& value, int& id) {
+    const auto* end = value.data() + value.size();
+    const auto* start = value.data();
+    if (!value.empty() && value.front() == '+') ++start;
+    const auto result = std::from_chars(start, end, id);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
+const Set* findSet(const SetCollection& sets, const std::string& name, bool isNodeSet) {
+    if (isNodeSet) return sets.findNodeSet(name);
+    return sets.findElementSet(name);
+}
+} // namespace
+
+const Set* Abaqus_Reader::findSetReference(FemModle& model, const Context& ctx,
+                                         const std::string& name, bool isNodeSet,
+                                         const Instance* instance) const {
+    if (!instance) instance = ctx.currentInstance;
+    if (instance)
+        return isNodeSet ? static_cast<const Set*>(instance->findNodeSet(name)) :
+                           instance->findElementSet(name);
+    if (ctx.currentPart) return findSet(ctx.currentPart->sets(), name, isNodeSet);
+    if (ctx.inAssembly) return findSet(model.assembly().sets(), name, isNodeSet);
+    if (ctx.currentStepIndex >= 0) {
+        const auto* step = model.steps()[static_cast<std::size_t>(ctx.currentStepIndex)];
+        if (const auto* set = findSet(step->sets(), name, isNodeSet)) return set;
+        if (const auto* set = findSet(model.assembly().sets(), name, isNodeSet)) return set;
+    }
+    return findSet(model.sets(), name, isNodeSet);
+}
+
+void Abaqus_Reader::addSetId(const Context& ctx, Set& set, int id, const Instance* instance) {
+    auto scope = Set::MeshScope::Owner;
+    if (!instance) {
+        switch (set.scope()) {
+        case Set::Scope::Model:
+            scope = Set::MeshScope::Model;
+            break;
+        case Set::Scope::Assembly:
+            scope = Set::MeshScope::Assembly;
+            break;
+        case Set::Scope::Step:
+            scope = ctx.hasAssembly ? Set::MeshScope::Assembly : Set::MeshScope::Model;
+            break;
+        default:
+            break; // Part / Instance 集合沿用 Owner，由集合所属对象确定网格。
+        }
+    }
+    set.add({id, instance, scope});
+}
+
+void Abaqus_Reader::addSetReference(FemModle& model, Context& ctx, Set& set, bool isNodeSet,
+                                    const std::string& token, const Instance* defaultInstance) {
+    if (token.empty()) return;
+    const Instance* instance = defaultInstance;
+    std::string label = token;
+    const bool assemblyQualified = stripQualifier(label, model.assembly().name());
+    const auto separator = labelSeparator(label);
+    if (separator != std::string::npos && (ctx.inAssembly || ctx.currentStepIndex >= 0)) {
+        if (const auto* qualified = model.assembly().findInstance(label.substr(0, separator))) {
+            instance = qualified;
+            label.erase(0, separator + 1);
+        }
+    }
+
+    int id = 0;
+    if (parseSetId(label, id)) {
+        if (assemblyQualified && !instance) set.add({id, nullptr, Set::MeshScope::Assembly});
+        else addSetId(ctx, set, id, instance);
+        return;
+    }
+
+    const auto* source = assemblyQualified && !instance ?
+        findSet(model.assembly().sets(), label, isNodeSet) :
+        findSetReference(model, ctx, label, isNodeSet, instance);
+    if (!source) {
+        set.addUnresolvedReference(token);
+        std::cerr << "[Abaqus_Reader] WARNING: *" << set.kind() << " '" << set.name()
+                  << "' in '" << set.ownerName() << "': unknown member '" << token << "'\n";
+        return;
+    }
+    if (source == &set) return;
+    for (const auto& reference : source->unresolvedReferences()) set.addUnresolvedReference(reference);
+    for (auto member : source->members()) {
+        if (!member.instance && member.meshScope == Set::MeshScope::Owner)
+            member.instance = instance;
+        set.add(member);
+    }
+}
+
+void Abaqus_Reader::readSetMembers(const KeywordRecord& rec, FemModle& model, Context& ctx,
+                                    Set& set, bool isNodeSet) {
+    const Instance* instance = nullptr;
+    const std::string instanceName = rec.option("INSTANCE");
+    if (!instanceName.empty()) {
+        if (ctx.inAssembly || ctx.currentStepIndex >= 0)
+            instance = model.assembly().findInstance(instanceName);
+        if (!instance || !instance->part()) {
+            set.addUnresolvedReference("INSTANCE=" + instanceName);
+            std::cerr << "[Abaqus_Reader] WARNING: *" << set.kind() << " '" << set.name()
+                      << "': invalid INSTANCE='" << instanceName << "'\n";
+            return;
+        }
+    }
+
+    const bool generate = rec.hasOption("GENERATE");
+    for (const auto& line : rec.rawLines) {
+        const auto fields = splitComma(line);
+        if (!generate) {
+            for (const auto& token : fields) addSetReference(model, ctx, set, isNodeSet, token, instance);
+            continue;
+        }
+        int first = 0, last = 0, increment = 1;
+        if (fields.size() < 2 || !parseSetId(fields[0], first) || !parseSetId(fields[1], last) ||
+            (fields.size() > 2 && !fields[2].empty() && !parseSetId(fields[2], increment)) ||
+            (fields.size() > 3 && std::any_of(fields.begin() + 3, fields.end(),
+                                             [](const auto& field) { return !field.empty(); })) ||
+            first <= 0 || increment <= 0 || last < first) {
+            set.addUnresolvedReference("GENERATE: " + line);
+            std::cerr << "[Abaqus_Reader] WARNING: *" << set.kind() << " '" << set.name()
+                      << "': invalid GENERATE row '" << line << "'\n";
+            continue;
+        }
+        // 容错扩展：last 作为上界，不要求步长恰好落在 last；
+        // 例如 1, 10, 2 会生成 1、3、5、7、9。
+        for (long long id = first; id <= last; id += increment)
+            addSetId(ctx, set, static_cast<int>(id), instance);
     }
 }
 
 void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NSET");
-    if (name.empty()) { recordUnknown(rec); return; }
-    auto& set = model.createNodeSet(name);
-    if (ctx.currentPart) ctx.currentPart->addNodeSet(name);
-    const bool generate = rec.hasOption("GENERATE");
-
-    // instance=xxx 时按该实例所属部件的映射翻译，否则使用当前作用域。
-    const std::map<int, int>* idMap = &ctx.nodeIdMap;
-    const std::string instanceName = rec.option("INSTANCE");
-    if (!instanceName.empty()) {
-        const Instance* inst = model.assembly().findInstance(instanceName);
-        if (inst && inst->part()) {
-            const auto it = ctx.partNodeIdMap.find(inst->part());
-            if (it != ctx.partNodeIdMap.end()) idMap = &it->second;
-        } else {
-            std::cerr << "[Abaqus_Reader] WARNING: *NSET '" << name
-                      << "': instance '" << instanceName << "' not found\n";
-        }
+    if (name.empty() || rec.hasOption("SURFACE")) { recordUnknown(rec); return; }
+    auto& set = createNodeSet(model, ctx, name);
+    const std::string elementSetName = rec.option("ELSET");
+    if (elementSetName.empty()) {
+        readSetMembers(rec, model, ctx, set, true);
+        return;
     }
-    auto globalId = [idMap](int localId) {
-        const auto it = idMap->find(localId);
-        return it != idMap->end() ? it->second : localId;
-    };
 
-    for (const auto& line : rec.rawLines) {
-        const auto f = splitComma(line);
-        if (generate) {
-            if (f.size() < 2) continue;
-            int first = 0, last = 0, step = 1;
-            parseInt(f[0], first); parseInt(f[1], last);
-            if (f.size() > 2) parseInt(f[2], step);
-            if (step <= 0) step = 1;
-            // 全局编号不保证连续，逐号翻译
-            for (int id = first; id <= last; id += step) set.add(globalId(id));
-        } else {
-            for (const auto& tok : f) {
-                int id = 0;
-                if (parseInt(tok, id)) set.add(globalId(id));
+    const Instance* qualifiedInstance = nullptr;
+    std::string label = elementSetName;
+    if (rec.hasOption("GENERATE") || !rec.rawLines.empty()) {
+        set.addUnresolvedReference("invalid data or GENERATE with ELSET=" + elementSetName);
+        return;
+    }
+    const bool assemblyQualified = stripQualifier(label, model.assembly().name());
+    const auto separator = labelSeparator(label);
+    if (separator != std::string::npos && (ctx.inAssembly || ctx.currentStepIndex >= 0)) {
+        qualifiedInstance = model.assembly().findInstance(label.substr(0, separator));
+        if (qualifiedInstance) label = label.substr(separator + 1);
+    }
+    const Set* elements = assemblyQualified && !qualifiedInstance ? model.assembly().sets().findElementSet(label) :
+                          findSetReference(model, ctx, label, false, qualifiedInstance);
+    if (!elements) {
+        set.addUnresolvedReference("ELSET=" + elementSetName);
+        std::cerr << "[Abaqus_Reader] WARNING: *NSET '" << name
+                  << "': ELSET '" << elementSetName << "' not found\n";
+        return;
+    }
+    if (!elements->unresolvedReferences().empty()) {
+        for (const auto& reference : elements->unresolvedReferences())
+            set.addUnresolvedReference("ELSET=" + elementSetName + ": " + reference);
+        return;
+    }
+
+    for (const auto& member : elements->members()) {
+        const auto* part = model.setMemberPart(*elements, member);
+        const auto* element = part ? part->findElement(member.id) : nullptr;
+        if (!element) {
+            set.addUnresolvedReference(elementSetName + "." + std::to_string(member.id));
+            std::cerr << "[Abaqus_Reader] WARNING: *NSET '" << name
+                      << "': ELSET '" << elementSetName << "' references missing element " << member.id << "\n";
+            continue;
+        }
+        for (int id : element->nodeIds()) {
+            if (part->isDefinition()) {
+                set.add(id);
+                continue;
             }
+            const auto node = ctx.nodeReferences.find(id);
+            if (node != ctx.nodeReferences.end()) set.add(node->second);
+            else set.addUnresolvedReference("model node " + std::to_string(id) + " from " + elementSetName);
         }
     }
 }
@@ -536,103 +826,157 @@ void Abaqus_Reader::handleNset(const KeywordRecord& rec, FemModle& model, Contex
 void Abaqus_Reader::handleElset(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("ELSET");
     if (name.empty()) { recordUnknown(rec); return; }
-    auto& set = model.createElementSet(name);
-    if (ctx.currentPart) ctx.currentPart->addElementSet(name);
-    const bool generate = rec.hasOption("GENERATE");
-    for (const auto& line : rec.rawLines) {
-        const auto f = splitComma(line);
-        if (generate) {
-            if (f.size() < 2) continue;
-            int first = 0, last = 0, step = 1;
-            parseInt(f[0], first); parseInt(f[1], last);
-            if (f.size() > 2) parseInt(f[2], step);
-            if (step <= 0) step = 1;
-            for (int id = first; id <= last; id += step) set.add(id);
-        } else {
-            for (const auto& tok : f) {
-                int id = 0;
-                if (parseInt(tok, id)) set.add(id);
-            }
-        }
+    auto& set = createElementSet(model, ctx, name);
+    readSetMembers(rec, model, ctx, set, false);
+}
+
+void Abaqus_Reader::finalizeCurrentMaterial(FemModle& model, Context& ctx) {
+    if (!ctx.currentMaterial) return;
+
+    const auto& definition = *ctx.currentMaterial;
+    for (const auto& warning : definition.warnings)
+        std::cerr << "[Abaqus_Reader] WARNING: *MATERIAL '" << definition.name
+                  << "': " << warning << '\n';
+
+    std::string error;
+    auto material = MaterialFactory::create(definition, error);
+    if (!material) {
+        std::cerr << "[Abaqus_Reader] WARNING: *MATERIAL '" << definition.name
+                  << "' was not registered: " << error << '\n';
+    } else {
+        model.addMaterial(std::move(material));
     }
+    ctx.currentMaterial.reset();
 }
 
 void Abaqus_Reader::handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    // Abaqus ends a material block when the next *MATERIAL begins.
+    finalizeCurrentMaterial(model, ctx);
+
     if (ctx.currentPart) {
         std::cerr << "[Abaqus_Reader] WARNING: *MATERIAL is model-level and must appear outside *PART; block ignored\n";
         recordUnknown(rec);
         return;
     }
-    ctx.currentMaterial = rec.option("NAME");
-    if (ctx.currentMaterial.empty()) { recordUnknown(rec); return; }
-    if (!model.findMaterial(ctx.currentMaterial))
-        model.addMaterial(std::make_unique<ElasticMaterial>(ctx.currentMaterial, 0.0, 0.0));
+
+    const std::string name = rec.option("NAME");
+    if (name.empty()) {
+        recordUnknown(rec);
+        return;
+    }
+
+    ctx.currentMaterial.emplace();
+    ctx.currentMaterial->name = name;
 }
 
 void Abaqus_Reader::handleElastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty()) {
+    (void)model;
+    if (!ctx.currentMaterial) {
         std::cerr << "[Abaqus_Reader] WARNING: *ELASTIC without *MATERIAL\n";
         return;
     }
-    // 目前只支持各向同性线弹性（阶段二不做求解，其他类型在此明确告警）
+
+    auto& definition = *ctx.currentMaterial;
     const std::string type = toUpper(rec.option("TYPE", "ISO"));
-    if (type != "ISO" && type != "ISOTROPIC")
-        std::cerr << "[Abaqus_Reader] WARNING: *ELASTIC, TYPE=" << rec.option("TYPE")
-                  << " not supported yet - read as isotropic (E = first value)\n";
-    auto* mat = dynamic_cast<ElasticMaterial*>(model.findMaterial(ctx.currentMaterial));
-    if (!mat || rec.rawLines.empty()) return;
-    const auto f = splitComma(rec.rawLines.front());
-    double E = 0, nu = 0;
-    if (!f.empty()) parseDouble(f[0], E);
-    if (f.size() > 1) parseDouble(f[1], nu);
-    mat->setElastic(E, nu);
+    if (type != "ISO" && type != "ISOTROPIC") {
+        definition.errors.push_back("*ELASTIC, TYPE=" + rec.option("TYPE") +
+                                    " is not supported (only isotropic elasticity is implemented)");
+        return;
+    }
+    if (rec.rawLines.empty()) {
+        definition.errors.push_back("*ELASTIC has no data line");
+        return;
+    }
+    if (rec.rawLines.size() != 1) {
+        definition.errors.push_back("temperature/field-dependent *ELASTIC tables are not supported");
+        return;
+    }
+
+    const auto fields = splitComma(rec.rawLines.front());
+    double young = 0.0;
+    double poisson = 0.0;
+    const bool hasExtraData = fields.size() > 2 &&
+        std::any_of(fields.begin() + 2, fields.end(),
+                    [](const std::string& field) { return !trim(field).empty(); });
+    if (fields.size() < 2 || hasExtraData ||
+        !parseDouble(fields[0], young) || !std::isfinite(young) ||
+        !parseDouble(fields[1], poisson) || !std::isfinite(poisson)) {
+        definition.errors.push_back("*ELASTIC requires finite isotropic data: Young's modulus, Poisson ratio");
+        return;
+    }
+    definition.elastic = std::array<double, 2>{young, poisson};
 }
 
 void Abaqus_Reader::handleHyperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty()) {
+    (void)model;
+    if (!ctx.currentMaterial) {
         std::cerr << "[Abaqus_Reader] WARNING: *HYPERELASTIC without *MATERIAL\n";
         return;
     }
-    Material* old = model.findMaterial(ctx.currentMaterial);
-    // HENCKY is a refinement of the HYPERELASTIC family. Replace the
-    // placeholder material while preserving data already read in the block.
-    std::unique_ptr<Material> replacement;
+
+    auto& definition = *ctx.currentMaterial;
     const std::string subtype = toUpper(rec.option("TYPE"));
+    using Model = MaterialDefinition::HyperelasticModel;
     if (rec.hasOption("HENCKY") || subtype == "HENCKY")
-        replacement = std::make_unique<HenckyHyperelasticMaterial>(ctx.currentMaterial);
-    else if (rec.hasOption("NEO HOOKE") || rec.hasOption("NEO-HOOKE") || subtype == "NEO HOOKE" || subtype == "NEO-HOOKE")
-        replacement = std::make_unique<NeoHookeanMaterial>(ctx.currentMaterial);
-    else if (rec.hasOption("MOONEY-RIVLIN") || rec.hasOption("MOONEY RIVLIN") || subtype == "MOONEY-RIVLIN" || subtype == "MOONEY RIVLIN")
-        replacement = std::make_unique<MooneyRivlinMaterial>(ctx.currentMaterial);
+        definition.hyperelastic = Model::Hencky;
+    else if (rec.hasOption("NEO HOOKE") || rec.hasOption("NEO-HOOKE") ||
+             subtype == "NEO HOOKE" || subtype == "NEO-HOOKE")
+        definition.hyperelastic = Model::NeoHookean;
+    else if (rec.hasOption("MOONEY-RIVLIN") || rec.hasOption("MOONEY RIVLIN") ||
+             subtype == "MOONEY-RIVLIN" || subtype == "MOONEY RIVLIN")
+        definition.hyperelastic = Model::MooneyRivlin;
     else if (rec.hasOption("OGDEN") || subtype == "OGDEN")
-        replacement = std::make_unique<OgdenMaterial>(ctx.currentMaterial);
+        definition.hyperelastic = Model::Ogden;
     else
-        replacement = std::make_unique<HyperelasticMaterial>(ctx.currentMaterial);
-    if (old) {
-        replacement->setDensity(old->density());
-        replacement->setElastic(old->young(), old->poisson());
-    }
-    model.addMaterial(std::move(replacement));
+        definition.hyperelastic = Model::Generic;
+
+    if (!rec.rawLines.empty())
+        definition.warnings.push_back(
+            "*HYPERELASTIC constants are not yet stored/evaluated by the current material implementation");
 }
 
 void Abaqus_Reader::handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty() || rec.rawLines.empty()) return;
-    Material* old = model.findMaterial(ctx.currentMaterial);
-    auto plastic = std::make_unique<PlasticMaterial>(ctx.currentMaterial);
-    if (old) {
-        plastic->setDensity(old->density());
-        plastic->setElastic(old->young(), old->poisson());
+    (void)model;
+    if (!ctx.currentMaterial) {
+        std::cerr << "[Abaqus_Reader] WARNING: *PLASTIC without *MATERIAL\n";
+        return;
     }
-    model.addMaterial(std::move(plastic));
+    if (rec.rawLines.empty()) {
+        ctx.currentMaterial->errors.push_back("*PLASTIC has no hardening data");
+        return;
+    }
+
+    ctx.currentMaterial->plastic = true;
+    ctx.currentMaterial->warnings.push_back(
+        "*PLASTIC hardening data is retained but not yet evaluated by the current material implementation");
 }
 
 void Abaqus_Reader::handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty()) return;
-    Material* mat = model.findMaterial(ctx.currentMaterial);
-    if (!mat || rec.rawLines.empty()) return;
-    const auto f = splitComma(rec.rawLines.front());
-    double rho = 0;
-    if (!f.empty() && parseDouble(f[0], rho)) mat->setDensity(rho);
+    (void)model;
+    if (!ctx.currentMaterial) {
+        std::cerr << "[Abaqus_Reader] WARNING: *DENSITY without *MATERIAL\n";
+        return;
+    }
+    auto& definition = *ctx.currentMaterial;
+    if (rec.rawLines.empty()) {
+        definition.errors.push_back("*DENSITY has no data line");
+        return;
+    }
+    if (rec.rawLines.size() != 1) {
+        definition.errors.push_back("temperature/field-dependent *DENSITY tables are not supported");
+        return;
+    }
+    const auto fields = splitComma(rec.rawLines.front());
+    double density = 0.0;
+    const bool hasExtraData = fields.size() > 1 &&
+        std::any_of(fields.begin() + 1, fields.end(),
+                    [](const std::string& field) { return !trim(field).empty(); });
+    if (fields.empty() || hasExtraData ||
+        !parseDouble(fields[0], density) || !std::isfinite(density)) {
+        definition.errors.push_back("*DENSITY requires one finite constant value");
+        return;
+    }
+    definition.density = density;
 }
 
 void Abaqus_Reader::handleSolidSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -686,41 +1030,51 @@ void Abaqus_Reader::handleEulerianSection(const KeywordRecord& rec, FemModle& mo
 }
 
 void Abaqus_Reader::handleEos(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty()) return;
-    Material* old = model.findMaterial(ctx.currentMaterial);
-    auto* fluid = dynamic_cast<FluidMaterial*>(old);
-    if (!fluid) {
-        auto replacement = std::make_unique<FluidMaterial>(ctx.currentMaterial);
-        if (old) replacement->setDensity(old->density());
-        fluid = replacement.get();
-        model.addMaterial(std::move(replacement));
+    (void)model;
+    if (!ctx.currentMaterial) {
+        std::cerr << "[Abaqus_Reader] WARNING: *EOS without *MATERIAL\n";
+        return;
     }
-    std::vector<double> values;
-    for (const auto& line : rec.rawLines)
+    auto& definition = *ctx.currentMaterial;
+    definition.hasEquationOfState = true;
+    definition.equationOfStateType = toUpper(rec.option("TYPE", "IDEAL GAS"));
+    for (const auto& line : rec.rawLines) {
         for (const auto& token : splitComma(line)) {
+            if (trim(token).empty()) continue;
             double value = 0.0;
-            if (parseDouble(token, value)) values.push_back(value);
+            if (!parseDouble(token, value) || !std::isfinite(value)) {
+                definition.errors.push_back("*EOS contains invalid numeric data");
+                return;
+            }
+            definition.equationOfStateValues.push_back(value);
         }
-    fluid->setEquationOfState(rec.option("TYPE", "IDEAL GAS"), std::move(values));
+    }
+    if (definition.equationOfStateValues.empty())
+        definition.errors.push_back("*EOS has no numeric data");
 }
 
 void Abaqus_Reader::handleViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (ctx.currentMaterial.empty()) return;
-    Material* old = model.findMaterial(ctx.currentMaterial);
-    auto* fluid = dynamic_cast<FluidMaterial*>(old);
-    if (!fluid) {
-        auto replacement = std::make_unique<FluidMaterial>(ctx.currentMaterial);
-        if (old) replacement->setDensity(old->density());
-        fluid = replacement.get();
-        model.addMaterial(std::move(replacement));
+    (void)model;
+    if (!ctx.currentMaterial) {
+        std::cerr << "[Abaqus_Reader] WARNING: *VISCOSITY without *MATERIAL\n";
+        return;
     }
-    std::vector<double> values;
-    for (const auto& line : rec.rawLines)
+    auto& definition = *ctx.currentMaterial;
+    definition.hasViscosity = true;
+    definition.viscosityDefinition = toUpper(rec.option("DEFINITION", "NEWTONIAN"));
+    for (const auto& line : rec.rawLines) {
         for (const auto& token : splitComma(line)) {
+            if (trim(token).empty()) continue;
             double value = 0.0;
-            if (parseDouble(token, value)) values.push_back(value);
+            if (!parseDouble(token, value) || !std::isfinite(value)) {
+                definition.errors.push_back("*VISCOSITY contains invalid numeric data");
+                return;
+            }
+            definition.viscosityValues.push_back(value);
         }
-    fluid->setViscosity(rec.option("DEFINITION", "NEWTONIAN"), std::move(values));
+    }
+    if (definition.viscosityValues.empty())
+        definition.errors.push_back("*VISCOSITY has no numeric data");
 }
 
 static std::vector<double> parseNumericRows(const KeywordRecord& rec) {
@@ -735,8 +1089,15 @@ static std::vector<double> parseNumericRows(const KeywordRecord& rec) {
 
 void Abaqus_Reader::registerSection(FemModle& model, Context& ctx,
                                      std::unique_ptr<Section> section) {
-    Section& stored = model.addSection(std::move(section));
-    if (ctx.currentPart) ctx.currentPart->addSection(&stored);
+    if (ctx.currentInstance) {
+        section->setInstanceScope(ctx.currentInstance);
+        ctx.currentInstance->part()->addSection(std::move(section));
+    } else if (ctx.currentPart) {
+        ctx.currentPart->addSection(std::move(section));
+    } else {
+        if (ctx.inAssembly) section->setAssemblyScoped();
+        model.addSection(std::move(section));
+    }
 }
 
 void Abaqus_Reader::handleFilter(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -798,8 +1159,16 @@ void Abaqus_Reader::handleBulkViscosity(const KeywordRecord& rec, FemModle& mode
 }
 
 void Abaqus_Reader::handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    if (auto interaction = InteractionFactory::create(rec.name, rec.options, ctx.currentStepIndex, rec.rawLines))
-        model.addInteraction(std::move(interaction));
+    auto interaction = InteractionFactory::create(rec.name, rec.options, ctx.currentStepIndex, rec.rawLines);
+    if (auto* section = dynamic_cast<ConnectorSection*>(interaction.get())) {
+        Part* part = ctx.currentPart;
+        if (part && part->isDefinition()) {
+            section->setSourcePartName(part->name());
+            part = nullptr;
+        }
+        section->setScope(part, ctx.currentInstance, ctx.inAssembly);
+    }
+    model.addInteraction(std::move(interaction));
 }
 
 void Abaqus_Reader::handleOrientation(const KeywordRecord& rec, FemModle& model) {
@@ -826,14 +1195,16 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         const auto f = splitComma(line);
         if (f.empty()) continue;
         const std::string& target = f[0];
-        auto qualify = [](const std::string& text, std::string& assembly,
+        auto qualify = [&model](const std::string& text, std::string& assembly,
                           std::string& instance, std::string& set) {
-            const auto first = text.find('.');
-            const auto second = first == std::string::npos ? std::string::npos : text.find('.', first + 1);
-            if (first == std::string::npos || second == std::string::npos) return;
-            assembly = text.substr(0, first);
-            instance = text.substr(first + 1, second - first - 1);
-            set = text.substr(second + 1);
+            set = text;
+            if (stripQualifier(set, model.assembly().name())) assembly = model.assembly().name();
+            const auto separator = labelSeparator(set);
+            if (separator == std::string::npos) return;
+            const auto* owner = model.assembly().findInstance(set.substr(0, separator));
+            if (!owner) return;
+            instance = owner->name();
+            set.erase(0, separator + 1);
         };
         std::string assemblyName, instanceName, setName;
         const std::string first = toUpper(f.size() > 1 ? f[1] : "");
@@ -1095,13 +1466,13 @@ void Abaqus_Reader::handleAmplitude(const KeywordRecord& rec, FemModle& model) {
 void Abaqus_Reader::handleAssembly(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME", "Assembly");
     model.assembly().setName(name);
-    // 总装层级有自己的节点编号作用域（例如 *NODE 定义的参考点）
-    resetNodeIdScope(ctx);
+    ctx.inAssembly = true;
     std::cout << "[Assembly] begin '" << name << "'\n";
 }
 
-void Abaqus_Reader::handleEndAssembly(const KeywordRecord& rec, FemModle& model) {
+void Abaqus_Reader::handleEndAssembly(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     (void)rec;   // *END ASSEMBLY 无参数
+    ctx.inAssembly = false;
     std::cout << "[Assembly] end '" << model.assembly().name() << "': "
               << model.assembly().instances().size() << " instance(s)\n";
 }
@@ -1114,84 +1485,67 @@ void Abaqus_Reader::handleEndAssembly(const KeywordRecord& rec, FemModle& model)
 // 数据行（按 Abaqus 2016 手册，均可省略）：
 //   第 1 行: dx, dy, dz                          实例平移量
 //   第 2 行: a1,a2,a3, b1,b2,b3, t               绕轴 b 过点 a 转 t 度
-// 平移/转动记录在 Core::Instance（阶段二不做几何装配，仅登记不丢失）。
+// 创建实例前校验定位数据，随后由 Instance 将局部坐标变换到装配坐标。
 // ---------------------------------------------------------------------------
 void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME");
-    if (name.empty()) { recordUnknown(rec); return; }
+    const auto reject = [&](const std::string& reason) {
+        ctx.discardInstance = true;
+        std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name << "' ignored: " << reason << '\n';
+    };
+    if (name.empty()) return reject("missing NAME");
+    if (model.assembly().findInstance(name)) return reject("duplicate name");
     const std::string partName = rec.option("PART");
+    const Part* source = partName.empty() ? nullptr : model.findPart(partName);
+    if (rec.hasOption("PART") && (!source || !source->isDefinition()))
+        return reject("source *PART '" + partName + "' not found");
 
-    Instance* instance = nullptr;
-    if (!partName.empty()) {
-        Part* part = model.findPart(partName);
-        if (!part) {
-            std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
-                      << "': part '" << partName << "' not found - ignored\n";
-            return;
-        }
-        instance = model.assembly().registerInstance(name, part);
-        std::cout << "[Assembly] instance '" << name << "' -> part '"
-                  << partName << "'\n";
-    } else {
-        Part& part = model.createPart(name);
-        ctx.currentPart = &part;   // 实例块内的节点/单元归入该 Part
-        resetNodeIdScope(ctx);     // 内嵌几何同样有自己的节点编号作用域
-        instance = model.assembly().registerInstance(name, &part);
-        std::cout << "[Assembly] instance '" << name << "' (embedded geometry)\n";
-    }
-    if (!instance) return;
-
-    // ---- 数据行 -> 实例定位（平移 + 转动，均只允许出现一次）----
-    bool translationDone = false, rotationDone = false;
+    std::vector<double> translation, rotation;
     for (const auto& line : rec.rawLines) {
-        std::vector<double> vals;
-        for (const auto& tok : splitComma(line)) {
-            double v = 0.0;
-            if (parseDouble(tok, v)) vals.push_back(v);
+        auto fields = splitComma(line);
+        while (!fields.empty() && fields.back().empty()) fields.pop_back();
+        if (fields.empty()) continue;
+        const std::size_t width = !translation.empty() || fields.size() > 3 ? 7 : 3;
+        if (!rotation.empty() || fields.size() > width)
+            return reject("expected optional translation followed by optional rotation");
+        std::vector<double> values(width, 0.);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            auto& field = fields[i];
+            if (field.empty()) continue;
+            std::replace(field.begin(), field.end(), 'D', 'E');
+            std::replace(field.begin(), field.end(), 'd', 'e');
+            const char* first = field.data();
+            const char* last = first + field.size();
+            if (*first == '+') ++first;
+            const auto parsed = std::from_chars(first, last, values[i]);
+            if (parsed.ec != std::errc{} || parsed.ptr != last || !std::isfinite(values[i]))
+                return reject("invalid placement value '" + field + "'");
         }
-        if (vals.empty()) continue;
-        // Abaqus permits either placement line to be omitted. Detect the
-        // seven-value rotation record before the three-value translation
-        // record so a rotation-only instance is not misread as a translation.
-        if (!rotationDone && vals.size() >= 7) {
-            // 第二行是轴上的两个点 a、b（不是方向向量），转动轴方向 = b - a
-            const double a[3] = {vals[0], vals[1], vals[2]};
-            const double b[3] = {vals[3], vals[4], vals[5]};
-            const double axis[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
-            const double len2 = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if (len2 > 0.0) {
-                instance->setRotation(a, axis, vals[6]);
-            } else {
-                std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
-                          << "': rotation axis points coincide - rotation ignored\n";
-            }
-            rotationDone = true;
-        } else if (!translationDone && vals.size() >= 3) {
-            instance->setTranslation(vals[0], vals[1], vals[2]);
-            translationDone = true;
+        if (width == 3) {
+            translation = std::move(values);
         } else {
-            std::cerr << "[Abaqus_Reader] WARNING: *INSTANCE '" << name
-                      << "': unexpected data line ignored\n";
+            // A、B 是轴线上两点。用原位的 B − A 表示轴方向。
+            for (std::size_t i = 0; i < 3; ++i) values[3 + i] -= values[i];
+            const double length = std::hypot(values[3], values[4], values[5]);
+            if (!std::isfinite(length) || length == 0.0) return reject("invalid rotation axis");
+            rotation = std::move(values);
         }
     }
 
-    if (!partName.empty() && instance->part()) {
-        // 几何已在 *PART 块中读完，定位可立即应用
-        applyInstancePlacement(*instance, *instance->part(), ctx);
-    } else {
-        // 内嵌几何的节点尚未读到，推迟到 *END INSTANCE
-        ctx.pendingEmbeddedInstance = instance;
-    }
+    auto& instance = source ? copyInstanceMesh(model, ctx, *source, name) : model.createInstance(name);
+    if (!translation.empty()) instance.setTranslation(translation[0], translation[1], translation[2]);
+    if (!rotation.empty()) instance.setRotation(rotation.data(), rotation.data() + 3, rotation[6]);
+    ctx.currentInstance = &instance;
+    if (!source) ctx.currentPart = instance.part();
+    std::cout << "[Assembly] instance '" << name << "'"
+              << (source ? " -> part '" + partName + "'" : " (embedded geometry)") << '\n';
 }
 
 void Abaqus_Reader::handleEndInstance(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     (void)rec; (void)model;
-    if (ctx.pendingEmbeddedInstance && ctx.pendingEmbeddedInstance->part())
-        applyInstancePlacement(*ctx.pendingEmbeddedInstance,
-                               *ctx.pendingEmbeddedInstance->part(), ctx);
-    ctx.pendingEmbeddedInstance = nullptr;
+    if (ctx.currentInstance) ctx.currentInstance->applyPlacement();
     ctx.currentPart = nullptr;
-    resetNodeIdScope(ctx);
+    ctx.currentInstance = nullptr;
 }
 
 Step& Abaqus_Reader::ensureStep(FemModle& model, Context& ctx) {
@@ -1210,11 +1564,12 @@ void Abaqus_Reader::handleStep(const KeywordRecord& rec, FemModle& model, Contex
     const std::string name = rec.option("NAME", "Step-" + std::to_string(model.steps().size() + 1));
     model.addStep(Step(name, Step::Type::Unknown));
     ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
+    ctx.currentOutputRequestIndex = -1;
     ctx.awaitingAnalysis = true;
     Step& st = ensureStep(model, ctx);
     if (rec.hasOption("NLGEOM")) {
         const std::string v = toUpper(rec.option("NLGEOM"));
-        st.setNlgeom(v.empty() || v == "YES");
+        st.setNlgeomFromInput(v.empty() || v == "YES");
     }
 }
 
@@ -1242,20 +1597,42 @@ void Abaqus_Reader::handleStatic(const KeywordRecord& rec, FemModle& model, Cont
     // 就地确定步类型（不再重建 Step，避免丢失已挂接的 BC/载荷/装配指针）
     Step& st = ensureStep(model, ctx);
     st.setType(Step::Type::Static);
-    st.setNlgeom(false);
+    st.setDefaultNlgeom(false);
     st.setTimePeriod(parseStepPeriod(rec));
 }
 
 void Abaqus_Reader::handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
     st.setType(rec.hasOption("EXPLICIT") ? Step::Type::ExplicitDynamic : Step::Type::Unknown);
+    // Abaqus/Explicit 默认 NLGEOM=YES；显式 *STEP 中的 NLGEOM=NO 保留用户设置。
+    if (st.type() == Step::Type::ExplicitDynamic) st.setDefaultNlgeom(true);
     st.setTimePeriod(parseStepPeriod(rec));
 }
 
 void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
-    if (rec.hasOption("HISTORY"))      st.setOutputMode("HISTORY");
-    else if (rec.hasOption("FIELD"))   st.setOutputMode("FIELD");
+    OutputRequest request;
+    const bool field = rec.hasOption("FIELD");
+    const bool history = rec.hasOption("HISTORY");
+    const bool diagnostics = rec.hasOption("DIAGNOSTICS");
+    const int modeCount = static_cast<int>(field) + static_cast<int>(history) +
+                          static_cast<int>(diagnostics);
+    if (modeCount != 1) {
+        request.mode = "INVALID";
+        std::cerr << "[Abaqus_Reader] WARNING: *OUTPUT requires exactly one of FIELD, HISTORY, or DIAGNOSTICS\n";
+    } else if (history) {
+        request.mode = "HISTORY";
+    } else if (field) {
+        request.mode = "FIELD";
+    } else {
+        request.mode = "DIAGNOSTICS";
+    }
+    request.options = rec.options;
+    const std::string mode = request.mode;
+    ctx.currentOutputRequestIndex =
+        static_cast<int>(st.addOutputRequest(std::move(request)));
+    if (mode == "FIELD" || mode == "HISTORY") st.setOutputMode(mode);
+
     const std::string freq = rec.hasOption("FREQUENCY") ? rec.option("FREQUENCY") : rec.option("FREQ");
     if (!freq.empty()) {
         int f = 0;
@@ -1265,32 +1642,71 @@ void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Cont
 
 void Abaqus_Reader::handleNodeOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
+    if (ctx.currentOutputRequestIndex < 0 ||
+        static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
+        std::cerr << "[Abaqus_Reader] WARNING: *NODE OUTPUT without a preceding *OUTPUT request\n";
+        recordUnknown(rec);
+        return;
+    }
+
+    // 保留 VARIABLE=PRESELECT/ALL、NSET/SURFACE 等关键字选项及原始变量行。
+    st.addOutputVariableRequest(static_cast<std::size_t>(ctx.currentOutputRequestIndex),
+                                OutputVariableRequest{rec.name, rec.options, rec.rawLines});
     for (const auto& line : rec.rawLines) {
         auto vars = splitComma(line);
-        if (vars.size() == 1 && toUpper(vars[0]) == "PRESELECT") vars = {"U", "V", "A", "RF"};
-        for (auto& v : vars) v = toUpper(v);
-        st.addNodeOutputVars(vars);
+        for (auto& variable : vars) {
+            variable = toUpper(trim(variable));
+            // PRESELECT/ALL 是请求模式，不是单个变量名；保持在完整请求记录中。
+            if (!variable.empty() && variable != "PRESELECT" && variable != "ALL")
+                st.addNodeOutputVars({variable});
+        }
     }
 }
 
 void Abaqus_Reader::handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
+    if (ctx.currentOutputRequestIndex < 0 ||
+        static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
+        std::cerr << "[Abaqus_Reader] WARNING: *ELEMENT OUTPUT without a preceding *OUTPUT request\n";
+        recordUnknown(rec);
+        return;
+    }
+
+    // DIRECTIONS、POSITION、ELSET、VARIABLE 等选项与变量数据行一起保留，
+    // 供后续结果/VTK 输出层按 Abaqus 语义解释。
+    st.addOutputVariableRequest(static_cast<std::size_t>(ctx.currentOutputRequestIndex),
+                                OutputVariableRequest{rec.name, rec.options, rec.rawLines});
     const std::string elset = rec.option("ELSET");
     if (!elset.empty()) st.setElementOutputRegion(elset);
     for (const auto& line : rec.rawLines) {
         auto vars = splitComma(line);
-        if (vars.size() == 1 && toUpper(vars[0]) == "PRESELECT") vars = {"S", "E"};
-        for (auto& v : vars) v = toUpper(v);
-        st.addElementOutputVars(vars);
+        for (auto& variable : vars) {
+            variable = toUpper(trim(variable));
+            if (!variable.empty() && variable != "PRESELECT" && variable != "ALL")
+                st.addElementOutputVars({variable});
+        }
     }
 }
 
 void Abaqus_Reader::handleEnergyOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     Step& st = ensureStep(model, ctx);
+    if (ctx.currentOutputRequestIndex < 0 ||
+        static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
+        std::cerr << "[Abaqus_Reader] WARNING: *ENERGY OUTPUT without a preceding *OUTPUT request\n";
+        recordUnknown(rec);
+        return;
+    }
+
+    // HISTORY 的 VARIABLE=PRESELECT/ALL 等请求选项也保存在子请求中。
+    st.addOutputVariableRequest(static_cast<std::size_t>(ctx.currentOutputRequestIndex),
+                                OutputVariableRequest{rec.name, rec.options, rec.rawLines});
     for (const auto& line : rec.rawLines) {
         auto vars = splitComma(line);
-        for (auto& v : vars) v = toUpper(v);
-        st.addEnergyOutputVars(vars);
+        for (auto& variable : vars) {
+            variable = toUpper(trim(variable));
+            if (!variable.empty() && variable != "PRESELECT" && variable != "ALL")
+                st.addEnergyOutputVars({variable});
+        }
     }
 }
 

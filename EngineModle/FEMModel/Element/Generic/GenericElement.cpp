@@ -105,8 +105,8 @@ void GenericElement::initializeIntegrationPoints(const Material& mat) {
 
     for (int g = 0; g < numGaussPoints(); ++g) {
         MaterialPointState& s = *ips[static_cast<size_t>(g)];
-        // 几何/积分信息（任务要求）：本类无等参映射，用近似度量：
-        // 权重取 1，自然坐标取 0，detJ 取近似面积/体积均摊到每个积分点
+        // 几何占位值。质量和内力装配需要由具体单元实现等参映射与积分。
+        // 这里将近似面积或体积均摊到各点，权重取 1。
         s.setWeight(1.0);
         if (geomOk) {
             double measure = 0.0;

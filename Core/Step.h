@@ -4,9 +4,13 @@
 #include <vector>
 #include <utility>
 #include <memory>
+#include <map>
+#include <cstddef>
+#include <stdexcept>
 
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../EngineModle/FEMModel/Boundary/Load.h"
+#include "../EngineModle/FEMModel/tool/set/Sets.h"
 #include "Solver.h"
 #include "BulkViscosity.h"
 
@@ -18,7 +22,32 @@ class TimeControl;
 class Assembly;
 class MassScaling;
 
+// *NODE OUTPUT / *ELEMENT OUTPUT 等输出变量请求，归属于前面的 *OUTPUT 请求。
+struct OutputVariableRequest {
+    std::string keyword;
+    std::map<std::string, std::string> options;
+    std::vector<std::string> dataLines;
+};
+
+// 一个独立的 *OUTPUT, FIELD 或 *OUTPUT, HISTORY 请求及其子请求。
+// 保留原始选项和数据行，供后续结果/VTK 输出层按需解释。
+struct OutputRequest {
+    std::string mode;
+    std::map<std::string, std::string> options;
+    std::vector<OutputVariableRequest> variables;
+};
+
 // 分析步：对应 Abaqus *STEP；由类型决定调用哪个求解器
+//
+// 成员关系（unique_ptr 拥有 + 裸指针回程）：
+//   FemModle -> Step       FemModle::stepStore_（unique_ptr 拥有）/ steps_（遍历视图）
+//   Step     -> Solver     solverStore_（unique_ptr 拥有，FemModle::run() 经工厂注入）
+//   Step     -> TimeControl timeControl_（非拥有，指向模型级时间控制器）
+//   Step     -> Assembly   assembly_（非拥有，由 FemModle 接入；用于解析实例限定目标）
+//   Step     -> SetCollection sets_（Step 级集合，边界/载荷按本步作用域解析）
+//   Step     -> BoundaryCondition/Load  本步独占持有（unique_ptr）
+//   Step     -> MassScaling             massScalings_（非拥有，模型持有对象）
+//   实例目标：Assembly::findInstance("I1") -> Instance -> Part -> Node/Element
 class Step {
 public:
     enum class Type {
@@ -62,6 +91,8 @@ public:
     void setAssembly(Assembly* a) { assembly_ = a; }
     Assembly*       assembly()       { return assembly_; }
     const Assembly* assembly() const { return assembly_; }
+    SetCollection& sets() { return sets_; }
+    const SetCollection& sets() const { return sets_; }
 
     // *DYNAMIC, EXPLICIT 的时间参数
     double timePeriod() const { return timePeriod_; }
@@ -69,8 +100,24 @@ public:
 
     bool nlgeom() const { return nlgeom_; }
     void setNlgeom(bool v) { nlgeom_ = v; }
+    bool nlgeomSpecified() const { return nlgeomSpecified_; }
+    void setNlgeomFromInput(bool v) { nlgeom_ = v; nlgeomSpecified_ = true; }
+    void setDefaultNlgeom(bool v) { if (!nlgeomSpecified_) nlgeom_ = v; }
 
     // 输出请求（*OUTPUT/*NODE OUTPUT/*ELEMENT OUTPUT）
+    std::size_t addOutputRequest(OutputRequest request) {
+        outputRequests_.push_back(std::move(request));
+        return outputRequests_.size() - 1;
+    }
+    void addOutputVariableRequest(std::size_t requestIndex, OutputVariableRequest request) {
+        if (requestIndex >= outputRequests_.size())
+            throw std::out_of_range("Step output request index is out of range");
+        outputRequests_[requestIndex].variables.push_back(std::move(request));
+    }
+    const std::vector<OutputRequest>& outputRequests() const { return outputRequests_; }
+
+    // Legacy aggregate views; they do not retain FIELD/HISTORY grouping or per-request options.
+    // Result/VTK output should use outputRequests() as the authoritative representation.
     void addNodeOutputVars(std::vector<std::string> vars);
     void addElementOutputVars(std::vector<std::string> vars);
     void addEnergyOutputVars(std::vector<std::string> vars);
@@ -109,18 +156,22 @@ private:
     Type type_ = Type::Unknown;
     double timePeriod_ = 0.0;
     bool nlgeom_ = false;
-    std::unique_ptr<Solver> solverStore_;   // 本步求解器对象（工厂创建注入）
-    TimeControl* timeControl_ = nullptr;    // 非拥有：模型级时间控制器
-    Assembly* assembly_ = nullptr;          // 非拥有：总装（实例限定目标解析用）
+    bool nlgeomSpecified_ = false;
+    // 类间联络。FemModle 添加 Step 时接入同一 Assembly，供分析步解析实例限定目标。
+    std::unique_ptr<Solver> solverStore_;   // Step 持有的求解器，通过 setSolver() 注入
+    TimeControl* timeControl_ = nullptr;    // 可通过 setTimeControl() 接入模型的时间控制器，非拥有引用
+    Assembly* assembly_ = nullptr;         // 非拥有引用，供查找实例和 Assembly 级集合
+    SetCollection sets_;                   // Step 级集合，边界和载荷按当前 Step 的作用域解析目标
     std::vector<std::string> nodeOutVars_;
     std::vector<std::string> elemOutVars_;
     std::vector<std::string> energyOutVars_;
+    std::vector<OutputRequest> outputRequests_; // 完整保留 Field/History 请求及各自的变量子请求
     std::string elementOutputRegion_;
     int outputFrequency_ = 0;      // 0 = 未指定
-    std::string outputMode_ = "FIELD";
-    std::vector<std::unique_ptr<BoundaryCondition>> boundaryConditions_;
-    std::vector<std::unique_ptr<Load>> loads_;
-    std::vector<MassScaling*> massScalings_; // non-owning, model owns the objects
+    std::string outputMode_ = "FIELD"; // 兼容旧接口；完整模式以 outputRequests_ 为准
+    std::vector<std::unique_ptr<BoundaryCondition>> boundaryConditions_; // Step 持有本步边界条件
+    std::vector<std::unique_ptr<Load>> loads_;                            // Step 持有本步载荷
+    std::vector<MassScaling*> massScalings_;                             // 本步使用的质量缩放，由 FemModle 持有
     std::unique_ptr<BulkViscosity> bulkViscosity_;
 };
 

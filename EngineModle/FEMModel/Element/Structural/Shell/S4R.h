@@ -18,7 +18,7 @@ namespace DGFEM {
 //     的本质区别，也是之前 GenericElement 兜底算错的地方（曾给 4 个高斯点）。
 //   - 中面维度 2、类别 Shell、VTK_QUAD(9)；节点坐标可为任意 3D 曲面。
 //   - 面积用 ShellElement::surfaceArea()（3D 叉积口径），质量装配更准确。
-//   - 通过 reduced 构造参数可复用本类表示 S4（全积分 2x2），体现泛化。
+//   - 工厂将 Abaqus S4R 映射到本类；Abaqus S4 由独立的 S4 类承载。
 //
 // 无数据成员：类型描述（维度/类别/VTK/积分点数/缩减标志）经构造函数存入顶层基类。
 class S4R : public ShellElement {

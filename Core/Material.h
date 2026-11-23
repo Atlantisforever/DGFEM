@@ -3,11 +3,21 @@
 #include <memory>
 #include <string>
 #include <array>
+#include <map>
 #include <utility>
+#include <vector>
 
 namespace DGFEM {
 
 class MaterialPointState;
+
+// Retained Abaqus material keyword input. This keeps source properties available
+// even when the current constitutive implementation does not evaluate them yet.
+struct MaterialKeywordData {
+    std::string keyword;
+    std::map<std::string, std::string> options;
+    std::vector<std::string> rawLines;
+};
 
 // 材料顶层基类（继承 + 多态的根节点）：各向同性线弹性、塑性、超弹性等从此派生
 //
@@ -22,6 +32,10 @@ public:
     Material& operator=(const Material&) = delete;
 
     const std::string& name() const { return name_; }
+    const std::vector<MaterialKeywordData>& inputKeywords() const { return inputKeywords_; }
+    void setInputKeywords(std::vector<MaterialKeywordData> keywords) {
+        inputKeywords_ = std::move(keywords);
+    }
 
     double density() const { return density_; }
     void setDensity(double rho) { density_ = rho; }
@@ -49,6 +63,7 @@ public:
 protected:
     // ---- 全部数据（任何派生材料类不再持有数据成员）----
     std::string name_;
+    std::vector<MaterialKeywordData> inputKeywords_; // 保留读取到的 Abaqus 材料关键字及原始数据
     double density_ = 0.0;     // 质量密度（*DENSITY）
 
     double young_ = 0.0;       // 弹性模量 E（*ELASTIC）

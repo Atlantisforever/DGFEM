@@ -3,6 +3,7 @@
 #include "../EngineModle/FEMModel/FemModle.h"
 #include "../Core/Node.h"
 #include "../Core/Element.h"
+#include "../Core/Part.h"
 
 #include <filesystem>
 #include <fstream>
@@ -27,14 +28,32 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
         return false;
     }
 
-    const auto& nodes = model.nodes();       // global node pointer view
-    const auto& elements = model.elements(); // global element pointer view
+    const auto& nodes = model.nodes();
+    const auto& elements = model.elements();
+    const auto& assembly = model.assembly();
+    const bool assemblyOutput = !assembly.name().empty() || !assembly.instances().empty() ||
+                                assembly.geometryPart();
+    const auto inAssembly = [&](const Part* part) {
+        return part && (part->instance() || part == assembly.geometryPart());
+    };
+    std::vector<bool> assemblyNodes;
+    if (assemblyOutput) {
+        assemblyNodes.resize(nodes.size());
+        for (const Part* part : model.parts()) {
+            if (!inAssembly(part)) continue;
+            for (const Node* node : part->nodes()) {
+                const int index = model.localIdOf(node->getId());
+                if (index >= 0) assemblyNodes[static_cast<std::size_t>(index)] = true;
+            }
+        }
+    }
     std::vector<const Node*> validNodes;
     validNodes.reserve(nodes.size());
-    for (const Node* node : nodes) if (node) validNodes.push_back(node);
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i] && (!assemblyOutput || assemblyNodes[i])) validNodes.push_back(nodes[i]);
     const int nNodes = static_cast<int>(validNodes.size());
 
-    // Map inp node id -> VTK point index (dense 0..nNodes-1).
+    // Map model node IDs to dense VTK indices.
     std::map<int, int> vtkIndex;
     for (int i = 0; i < nNodes; ++i)
         vtkIndex[validNodes[static_cast<size_t>(i)]->getId()] = i;
@@ -42,7 +61,8 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
     std::vector<const Element*> validElements;
     validElements.reserve(elements.size());
     for (const Element* element : elements) {
-        if (!element || element->vtkType() < 0 || element->nodeIds().empty()) continue;
+        if (!element || !element->topologyBound() || element->vtkType() < 0) continue;
+        if (assemblyOutput && !inAssembly(element->part())) continue;
         bool valid = true;
         for (int nodeId : element->nodeIds()) {
             if (vtkIndex.find(nodeId) == vtkIndex.end()) {
