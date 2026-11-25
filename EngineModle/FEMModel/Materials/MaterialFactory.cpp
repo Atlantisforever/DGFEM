@@ -8,6 +8,7 @@
 #include "MaterialType/NeoHookeanMaterial.h"
 #include "MaterialType/OgdenMaterial.h"
 #include "MaterialType/PlasticMaterial.h"
+#include "MaterialType/SuperelasticMaterial.h"
 
 namespace DGFEM {
 
@@ -26,13 +27,18 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
     const bool fluid = definition.hasEquationOfState || definition.hasViscosity;
     const int constitutiveFamilies = static_cast<int>(fluid) +
         static_cast<int>(definition.hyperelastic.has_value()) +
-        static_cast<int>(definition.plastic);
+        static_cast<int>(definition.plastic) +
+        static_cast<int>(definition.superelastic.has_value());
     if (constitutiveFamilies > 1) {
-        error = "conflicting fluid, hyperelastic, and plastic material behaviors";
+        error = "conflicting fluid, hyperelastic, plastic, and superelastic material behaviors";
         return nullptr;
     }
     if (definition.plastic && !definition.elastic) {
         error = "*PLASTIC requires a supported *ELASTIC definition";
+        return nullptr;
+    }
+    if (definition.superelastic && !definition.elastic) {
+        error = "*SUPERELASTIC requires *ELASTIC to define the austenite response";
         return nullptr;
     }
 
@@ -66,6 +72,9 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
         }
     } else if (definition.plastic) {
         material = std::make_unique<PlasticMaterial>(definition.name);
+    } else if (definition.superelastic) {
+        material = std::make_unique<SuperelasticMaterial>(definition.name,
+                                                          *definition.superelastic);
     } else if (definition.elastic) {
         material = std::make_unique<ElasticMaterial>(definition.name,
                                                      (*definition.elastic)[0],

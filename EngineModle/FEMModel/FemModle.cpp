@@ -6,6 +6,7 @@
 #include "section/SolidSection.h"
 #include "section/ShellSection.h"
 #include "section/BeamSection.h"
+#include "Element/Structural/Shell/ShellElement.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
 #include "Materials/MaterialType/FluidMaterial.h"
 #include "../../Core/BulkViscosity.h"
@@ -44,6 +45,22 @@ void initializeElementState(Element& element) {
     }
 }
 
+void validateNodalThicknessAtIntegrationPoints(const Element& element) {
+    const auto* shellElement = dynamic_cast<const ShellElement*>(&element);
+    const auto* section = dynamic_cast<const ShellSection*>(element.section());
+    if (!shellElement || !section || !section->usesNodalThickness()) return;
+
+    for (int g = 0; g < shellElement->numIntegrationPoints(); ++g) {
+        try {
+            (void)shellElement->layerThicknessesAtIntegrationPoint(g);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(
+                "invalid NODAL THICKNESS at element " + std::to_string(element.getId()) +
+                " in Part '" + element.part()->name() + "': " + error.what());
+        }
+    }
+}
+
 } // namespace
 
 FemModle::FemModle() : output_("out/vtk") {}
@@ -74,8 +91,13 @@ bool FemModle::loadFromInp(const std::string& path) {
         if (!stem.empty()) setName(stem);
     }
     sets_.rebindOwner(this, Set::Scope::Model, name_);
+    for (const auto& part : partStore_) {
+        if (part->isDefinition())
+            std::cout << "[Parts] source definition Part '" << part->name()
+                      << "' released from the calculation model after INP parsing\n";
+    }
     partStore_.erase(std::remove_if(partStore_.begin(), partStore_.end(),
-                                   [](const auto& part) { return part->isDefinition(); }), partStore_.end());
+                                    [](const auto& part) { return part->isDefinition(); }), partStore_.end());
     try {
         finalizeElements();
     } catch (const std::runtime_error& error) {
@@ -615,7 +637,8 @@ void FemModle::buildTopology() {
 }
 
 void FemModle::finalizeElements() {
-    for (auto* instance : assembly().instances()) instance->applyPlacement();
+    for (auto* instance : assembly().instances())
+        instance->applyPlacement();
     buildTopology();
     const auto bound = std::count_if(elementPtrs_.begin(), elementPtrs_.end(),
                                      [](const Element* elem) { return elem->topologyBound(); });
@@ -676,8 +699,16 @@ void FemModle::finalizeElements() {
         int priority = 0;
         const auto consider = [&](const auto& declarations) {
             for (const auto& section : declarations) {
-                const int candidate = section->instanceScope() ? 4 : section->assemblyScoped() ? 3 :
-                                      section->part() ? 2 : 1;
+                int candidate = 1; // 模型级 Section
+                if (section->part()) {
+                    candidate = 2; // Part 级 Section
+                }
+                if (section->assemblyScoped()) {
+                    candidate = 3; // Assembly 级 Section
+                }
+                if (section->instanceScope()) {
+                    candidate = 4; // Instance 级 Section
+                }
                 if (candidate <= priority || !matchesSection(*elem, *section)) continue;
                 resolved = section.get();
                 priority = candidate;
@@ -685,19 +716,51 @@ void FemModle::finalizeElements() {
         };
         consider(part->sectionStore_);
         consider(assembly().sectionDeclarations());
+
+        // NODAL THICKNESS 只需对启用该选项的壳截面及其壳单元进行检查。
+        const auto* nodalThicknessSection = dynamic_cast<const ShellSection*>(resolved);
+        const auto* shellElement = dynamic_cast<const ShellElement*>(elem);
+        if (nodalThicknessSection && nodalThicknessSection->usesNodalThickness() &&
+            shellElement) {
+            if (!shellElement->topologyBound())
+                throw std::runtime_error(
+                    "NODAL THICKNESS section assigned to an unbound shell element");
+
+            for (const Node* node : shellElement->nodes()) {
+                if (!node->nodalThickness())
+                    throw std::runtime_error(
+                        "NODAL THICKNESS missing at INP node " +
+                        std::to_string(node->externalId()) + " for element " +
+                        std::to_string(elem->getId()) + " in Part '" + part->name() + "'");
+            }
+        }
         assignments.push_back(resolved);
     }
 
     int nResolved = 0;
+    // 第二阶段：应用第一阶段确定的截面，并初始化每个单元的积分点状态。
+    // assignments 与 elementPtrs_ 按相同下标一一对应。
     for (std::size_t i = 0; i < elementPtrs_.size(); ++i) {
         auto* elem = elementPtrs_[i];
         const auto* resolved = assignments[i];
         if (resolved) {
             auto* part = elem->part();
-            elem->setSection(resolved->part() == part ? resolved : &part->resolveSection(*resolved));
+            // 单元所属的计算 Part 已持有该 Section 时直接复用；
+            // 否则在该计算 Part 创建本地副本，确保单元引用的 Section 生命周期安全。
+            const Section* sectionForPart = nullptr;
+            if (resolved->part() == part) {
+                sectionForPart = resolved;
+            } else {
+                sectionForPart = &part->resolveSection(*resolved);
+            }
+            elem->setSection(sectionForPart);
             ++nResolved;
         }
+
+        // 有截面、材料且拓扑有效时初始化积分点；否则清理积分点状态。
         initializeElementState(*elem);
+        // 检查 NODAL THICKNESS 在该壳单元各积分点处是否可用。
+        validateNodalThicknessAtIntegrationPoints(*elem);
     }
     // 组装日志：截面/材料/积分点解析完成的单元数
     std::cout << "[Assembly] sections resolved: " << nResolved << "/"

@@ -58,6 +58,8 @@ add_executable(DGFEM
     EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/OgdenMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/SuperelasticMaterial.cpp
+    EngineModle/FEMModel/Materials/IntegrationPointState/SuperelasticMaterialPointState.cpp
     EngineModle/FEMModel/Materials/MaterialType/FluidMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/ViscoelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/CreepMaterial.cpp
@@ -206,8 +208,55 @@ target_include_directories(DGFEM PRIVATE
     EngineModle/FEMModel/tool/Amplitude
 )
 
+option(DGFEM_BUILD_NODAL_THICKNESS_TESTS
+    "Build focused Abaqus nodal-thickness regression tests" OFF)
+if(DGFEM_BUILD_NODAL_THICKNESS_TESTS)
+    enable_testing()
+    get_target_property(DGFEM_TEST_SOURCES DGFEM SOURCES)
+    list(REMOVE_ITEM DGFEM_TEST_SOURCES "doing/main.cpp")
+    get_target_property(DGFEM_INCLUDE_DIRS DGFEM INCLUDE_DIRECTORIES)
 
+    # Keep the test executable independent of the application entry point while
+    # reusing the same production translation units and compile configuration.
+    add_executable(DGFEMNodalThicknessTests
+        tests/NodalThickness.cpp
+        ${DGFEM_TEST_SOURCES}
+    )
+    target_include_directories(DGFEMNodalThicknessTests PRIVATE ${DGFEM_INCLUDE_DIRS})
+    add_test(NAME DGFEM.NodalThickness COMMAND DGFEMNodalThicknessTests)
+endif()
 
+option(DGFEM_BUILD_DOF_LAYOUT_TESTS
+    "Build focused Abaqus DOF-layout and numbering regression tests" OFF)
+if(DGFEM_BUILD_DOF_LAYOUT_TESTS)
+    enable_testing()
+    get_target_property(DGFEM_DOF_TEST_SOURCES DGFEM SOURCES)
+    list(REMOVE_ITEM DGFEM_DOF_TEST_SOURCES "doing/main.cpp")
+    get_target_property(DGFEM_DOF_INCLUDE_DIRS DGFEM INCLUDE_DIRECTORIES)
+
+    add_executable(DGFEMDofManagerTests
+        tests/DofManagerFields.cpp
+        ${DGFEM_DOF_TEST_SOURCES}
+    )
+    target_include_directories(DGFEMDofManagerTests PRIVATE ${DGFEM_DOF_INCLUDE_DIRS})
+    add_test(NAME DGFEM.DofManagerFields COMMAND DGFEMDofManagerTests)
+endif()
+
+option(DGFEM_BUILD_SUPERELASTIC_TESTS
+    "Build Abaqus superelastic material parsing regression tests" OFF)
+if(DGFEM_BUILD_SUPERELASTIC_TESTS)
+    enable_testing()
+    get_target_property(DGFEM_SUPERELASTIC_TEST_SOURCES DGFEM SOURCES)
+    list(REMOVE_ITEM DGFEM_SUPERELASTIC_TEST_SOURCES "doing/main.cpp")
+    get_target_property(DGFEM_SUPERELASTIC_INCLUDE_DIRS DGFEM INCLUDE_DIRECTORIES)
+
+    add_executable(DGFEMSuperelasticTests
+        tests/SuperelasticMaterialRead.cpp
+        ${DGFEM_SUPERELASTIC_TEST_SOURCES}
+    )
+    target_include_directories(DGFEMSuperelasticTests PRIVATE ${DGFEM_SUPERELASTIC_INCLUDE_DIRS})
+    add_test(NAME DGFEM.SuperelasticMaterialRead COMMAND DGFEMSuperelasticTests)
+endif()
 
 
 

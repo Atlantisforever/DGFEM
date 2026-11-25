@@ -80,7 +80,7 @@ public:
     void    setStress(const double* s3);
     void    stressTo(double* out3) const;
 
-    // ---- 历史变量（塑性/损伤阶段使用，含义由材料自行约定）----
+    // ---- 历史变量（塑性/损伤/超弹性等阶段使用，含义由材料自行约定）----
     double*       history()       { return history_.data(); }
     const double* history() const { return history_.data(); }
     int           historySize() const { return static_cast<int>(history_.size()); }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../Core/Material.h"
+#include "MaterialType/SuperelasticMaterial.h"
 
 #include <array>
 #include <memory>
@@ -22,6 +23,7 @@ struct MaterialDefinition {
     std::optional<std::array<double, 2>> elastic; // Young's modulus and Poisson ratio
     bool plastic = false;
     std::optional<HyperelasticModel> hyperelastic;
+    std::optional<SuperelasticParameters> superelastic;
 
     bool hasEquationOfState = false;
     std::string equationOfStateType = "IDEAL GAS";

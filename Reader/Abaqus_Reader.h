@@ -23,8 +23,8 @@ class KeywordRecord;
 // Abaqus .inp 读取器（继承链：Reader -> Reader_KeyFile -> Abaqus_Reader）
 //
 // 泛化设计：关键字驱动的状态机 + 工厂分派，不针对单一模型写死：
-//   *HEADING *PART *END PART *NODE *ELEMENT *NSET *ELSET *GENERATE
-//   *MATERIAL *ELASTIC *DENSITY *PLASTIC
+//   *HEADING *PART *END PART *NODE *NODAL THICKNESS *ELEMENT *NSET *ELSET *GENERATE
+//   *MATERIAL *ELASTIC *SUPERELASTIC *DENSITY *PLASTIC
 //   *SOLID SECTION *SHELL SECTION *BEAM SECTION
 //   *ASSEMBLY *INSTANCE *END INSTANCE *END ASSEMBLY
 //   *BOUNDARY *CLOAD *DLOAD *AMPLITUDE *BULK VISCOSITY
@@ -114,6 +114,7 @@ private:
     void handlePart(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNode(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleNodalThickness(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElement(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElgen(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleNset(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -132,6 +133,7 @@ private:
     void handleMaterial(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleElastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleHyperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleSuperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleDensity(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleEos(const KeywordRecord& rec, FemModle& model, Context& ctx);
@@ -171,7 +173,7 @@ private:
     void storeBC(FemModle& model, Context& ctx, std::unique_ptr<BoundaryCondition> bc);
     void storeLoad(FemModle& model, Context& ctx, std::unique_ptr<Load> load);
 
-    Step& ensureStep(FemModle& model, Context& ctx);
+    Step& getOrCreateCurrentStep(FemModle& model, Context& ctx);
 
     bool firstElementLogEmitted_ = false;
 

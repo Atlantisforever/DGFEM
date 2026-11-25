@@ -75,8 +75,10 @@ public:
     // ---- 标识 ----
     int getId() const { return id_; }
     const std::string& type() const { return type_; }
-    // nullopt 表示类型未实现或连通性与该类型不匹配。
+    // 不依赖截面的基础布局；截面相关单元在此返回 nullopt，避免返回不完整布局。
     virtual std::optional<ElementDofLayout> dofLayout() const;
+    // 对截面相关单元生成完整布局；默认实现保留派生类的 dofLayout() 覆写。
+    virtual std::optional<ElementDofLayout> dofLayout(const Section* section) const;
 
     // ---- 节点：ID Vector ----
     int numNodes() const { return static_cast<int>(nodeIds_.size()); }

@@ -1,6 +1,8 @@
 #include "Node.h"
 
 #include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 namespace DGFEM {
 
@@ -15,6 +17,12 @@ void Node::setCoords(double x, double y, double z) {
 void Node::setInputCoordinates(double x, double y, double z) {
     inputCoordinates_ = {x, y, z};
     setCoords(x, y, z);
+}
+
+void Node::setNodalThickness(double thickness) {
+    if (!std::isfinite(thickness) || thickness <= 0.0)
+        throw std::invalid_argument("Nodal thickness must be finite and positive");
+    nodalThickness_ = thickness;
 }
 
 std::array<double, Node::kNDof> Node::dispArray() const {

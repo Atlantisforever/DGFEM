@@ -27,8 +27,10 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -37,6 +39,7 @@ namespace DGFEM {
 
 namespace {
 bool parseSetId(const std::string& value, int& id);
+bool parseFiniteAbaqusDouble(std::string value, double& result);
 
 bool validateGeometryBlocks(const std::vector<KeywordRecord>& records, bool& hasAssembly) {
     enum class Block { Model, Part, Assembly, Instance };
@@ -191,7 +194,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     if (ctx.awaitingAnalysis && ctx.currentStepIndex >= 0 &&
         k != "END STEP" && k != "NSET" && k != "ELSET") {
         if (k == "BUCKLE") {
-            Step& st = ensureStep(model, ctx);
+            Step& st = getOrCreateCurrentStep(model, ctx);
             st.setType(Step::Type::Buckle);
             st.setAnalysisKeyword(k);
             ctx.awaitingAnalysis = false;
@@ -208,7 +211,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
         };
         const auto typeIt = analysisTypes.find(k);
         if (typeIt != analysisTypes.end()) {
-            Step& st = ensureStep(model, ctx);
+            Step& st = getOrCreateCurrentStep(model, ctx);
             st.setType(typeIt->second);
             st.setAnalysisKeyword(k);
             ctx.awaitingAnalysis = false;
@@ -226,6 +229,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "PART")           handlePart(rec, model, ctx);
     else if (k == "NODE")           handleNode(rec, model, ctx);
     else if (k == "NGEN")           handleNgen(rec, model, ctx);
+    else if (k == "NODAL THICKNESS") handleNodalThickness(rec, model, ctx);
     else if (k == "ELEMENT")        handleElement(rec, model, ctx);
     else if (k == "ELGEN")          handleElgen(rec, model, ctx);
     else if (k == "NSET")           handleNset(rec, model, ctx);
@@ -233,6 +237,7 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
     else if (k == "MATERIAL")       handleMaterial(rec, model, ctx);
     else if (k == "ELASTIC")        handleElastic(rec, model, ctx);
     else if (k == "HYPERELASTIC")  handleHyperelastic(rec, model, ctx);
+    else if (k == "SUPERELASTIC") handleSuperelastic(rec, model, ctx);
     else if (k == "PLASTIC")        handlePlastic(rec, model, ctx);
     else if (k == "DENSITY")        handleDensity(rec, model, ctx);
     else if (k == "EOS")            handleEos(rec, model, ctx);
@@ -392,7 +397,10 @@ Instance& Abaqus_Reader::copyInstanceMesh(FemModle& model, Context& ctx, const P
     for (const Node* node : source.declaredNodes()) {
         const int cloneId = globalNodeIdFor(model, ctx, node->externalId(), &instance);
         const auto& input = node->inputCoordinates();
-        model.addNode(cloneId, input[0], input[1], input[2], node->externalId(), &InstaPart);
+        Node* instanceNode =
+            model.addNode(cloneId, input[0], input[1], input[2], node->externalId(), &InstaPart);
+        if (const auto thickness = node->nodalThickness())
+            instanceNode->setNodalThickness(*thickness);
     }
     for (const Element* element : source.elements()) {
         std::vector<int> connectivity;
@@ -469,6 +477,152 @@ void Abaqus_Reader::handleNgen(const KeywordRecord& rec, FemModle& model, Contex
             if (set) addSetId(ctx, *set, id, nullptr);
         }
         if (set) addSetId(ctx, *set, last, nullptr);
+    }
+}
+
+// *NODAL THICKNESS is valid in a Part or Part-instance mesh scope.
+// Values are stored on the corresponding Node; *SHELL SECTION controls their use.
+void Abaqus_Reader::handleNodalThickness(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (rec.hasOption("INPUT")) {
+        std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS, INPUT= is not supported yet\n";
+        recordUnknown(rec);
+        return;
+    }
+    if (ctx.discardInstance) return;
+
+    const Instance* instance = ctx.currentInstance;
+    Part* part = instance ? instance->part() : ctx.currentPart;
+    if (!part) {
+        std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS must be defined in a Part or Part instance\n";
+        recordUnknown(rec);
+        return;
+    }
+
+    const auto resolveNodes = [&](const std::string& target, std::vector<Node*>& nodes) {
+        int inputId = 0;
+        if (parseSetId(target, inputId)) {
+            if (Node* node = part->findDeclaredNodeByInputId(inputId)) {
+                nodes.push_back(node);
+                return true;
+            }
+            std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS in Part '"
+                      << part->name() << "' references missing INP node " << inputId << '\n';
+            return false;
+        }
+
+        const Set* set = findSetReference(model, ctx, target, true, instance);
+        if (!set || !set->unresolvedReferences().empty()) {
+            std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS in Part '"
+                      << part->name() << "' references unresolved NSET '" << target << "'"
+                      << '\n';
+            return false;
+        }
+        for (const auto& member : set->members()) {
+            if (member.meshScope != Set::MeshScope::Owner ||
+                (member.instance && member.instance != instance)) {
+                std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS NSET '"
+                          << target << "' contains a node outside the current Part/instance mesh\n";
+                return false;
+            }
+            Node* node = part->findDeclaredNodeByInputId(member.id);
+            if (!node) {
+                std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS NSET '"
+                          << target << "' references missing INP node " << member.id << '\n';
+                return false;
+            }
+            nodes.push_back(node);
+        }
+        if (nodes.empty()) {
+            std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS NSET '"
+                      << target << "' is empty\n";
+            return false;
+        }
+        return true;
+    };
+
+    const bool generate = rec.hasOption("GENERATE");
+    for (const auto& line : rec.rawLines) {
+        const auto fields = splitComma(line);
+        if (!generate) {
+            const bool hasExtraData = fields.size() > 2 &&
+                std::any_of(fields.begin() + 2, fields.end(), [](const std::string& field) {
+                    return !trim(field).empty();
+                });
+            double thickness = 0.0;
+            if (fields.size() < 2 || hasExtraData ||
+                !parseFiniteAbaqusDouble(fields[1], thickness) || thickness <= 0.0) {
+                std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS has invalid data row '"
+                          << line << "'\n";
+                continue;
+            }
+            std::vector<Node*> nodes;
+            if (!resolveNodes(fields[0], nodes)) continue;
+            for (Node* node : nodes) node->setNodalThickness(thickness);
+            continue;
+        }
+
+        int intervals = 0;
+        int increment = 1;
+        const bool hasExtraData = fields.size() > 4 &&
+            std::any_of(fields.begin() + 4, fields.end(), [](const std::string& field) {
+                return !trim(field).empty();
+            });
+        if (fields.size() < 4 || hasExtraData || !parseSetId(fields[2], intervals) ||
+            !parseSetId(fields[3], increment) || intervals <= 0 || increment <= 0) {
+            std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS, GENERATE has invalid data row '"
+                      << line << "'\n";
+            continue;
+        }
+
+        std::vector<Node*> firstBound;
+        std::vector<Node*> lastBound;
+        if (!resolveNodes(fields[0], firstBound) || !resolveNodes(fields[1], lastBound)) continue;
+        const std::size_t pairCount = std::min(firstBound.size(), lastBound.size());
+        std::vector<std::pair<Node*, double>> generatedValues;
+        bool validRow = true;
+        for (std::size_t pair = 0; pair < pairCount && validRow; ++pair) {
+            Node* firstNode = firstBound[pair];
+            Node* lastNode = lastBound[pair];
+            const auto firstThickness = firstNode->nodalThickness();
+            const auto lastThickness = lastNode->nodalThickness();
+            const long long expectedLast = static_cast<long long>(firstNode->externalId()) +
+                                           static_cast<long long>(intervals) * increment;
+            if (!firstThickness || !lastThickness ||
+                expectedLast != lastNode->externalId()) {
+                std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS, GENERATE requires "
+                          << "predefined bounding thicknesses and matching node-number increments\n";
+                validRow = false;
+                break;
+            }
+            for (int interval = 1; interval < intervals; ++interval) {
+                const long long generatedId =
+                    static_cast<long long>(firstNode->externalId()) +
+                    static_cast<long long>(interval) * increment;
+                if (generatedId > std::numeric_limits<int>::max()) {
+                    validRow = false;
+                    break;
+                }
+                Node* node = part->findDeclaredNodeByInputId(static_cast<int>(generatedId));
+                if (!node) {
+                    std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS, GENERATE in Part '"
+                              << part->name() << "' references missing INP node "
+                              << generatedId << '\n';
+                    validRow = false;
+                    break;
+                }
+                const double ratio = static_cast<double>(interval) / intervals;
+                const double value = *firstThickness + ratio * (*lastThickness - *firstThickness);
+                if (!std::isfinite(value) || value <= 0.0) {
+                    std::cerr << "[Abaqus_Reader] WARNING: *NODAL THICKNESS, GENERATE produced "
+                              << "a non-positive or non-finite value\n";
+                    validRow = false;
+                    break;
+                }
+                generatedValues.emplace_back(node, value);
+            }
+        }
+        if (validRow)
+            for (const auto& [node, thickness] : generatedValues) node->setNodalThickness(thickness);
     }
 }
 
@@ -642,6 +796,15 @@ bool parseSetId(const std::string& value, int& id) {
     if (!value.empty() && value.front() == '+') ++start;
     const auto result = std::from_chars(start, end, id);
     return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool parseFiniteAbaqusDouble(std::string value, double& result) {
+    std::replace(value.begin(), value.end(), 'D', 'E');
+    std::replace(value.begin(), value.end(), 'd', 'e');
+    char* end = nullptr;
+    result = std::strtod(value.c_str(), &end);
+    return end != value.c_str() && end == value.c_str() + value.size() &&
+           std::isfinite(result);
 }
 
 const Set* findSet(const SetCollection& sets, const std::string& name, bool isNodeSet) {
@@ -935,6 +1098,147 @@ void Abaqus_Reader::handleHyperelastic(const KeywordRecord& rec, FemModle& model
             "*HYPERELASTIC constants are not yet stored/evaluated by the current material implementation");
 }
 
+void Abaqus_Reader::handleSuperelastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    (void)model;
+    if (!ctx.currentMaterial) {
+        std::cerr << "[Abaqus_Reader] WARNING: *SUPERELASTIC without *MATERIAL\n";
+        return;
+    }
+
+    auto& definition = *ctx.currentMaterial;
+    if (definition.superelastic) {
+        definition.errors.push_back("duplicate *SUPERELASTIC definition");
+        return;
+    }
+    if (rec.rawLines.size() != 2) {
+        definition.errors.push_back(
+            "*SUPERELASTIC requires two data lines (8 material values and 3 temperature values)");
+        return;
+    }
+
+    SuperelasticParameters parameters;
+
+    const bool hasLongNonassociated = rec.hasOption("NONASSOCIATED");
+    const bool hasLegacyNonassociated = rec.hasOption("NON ASSOCIATED");
+    if (hasLongNonassociated && hasLegacyNonassociated) {
+        definition.errors.push_back(
+            "*SUPERELASTIC specifies both NONASSOCIATED option spellings");
+        return;
+    }
+    if (hasLongNonassociated || hasLegacyNonassociated) {
+        const std::string value = hasLongNonassociated
+            ? rec.option("NONASSOCIATED") : rec.option("NON ASSOCIATED");
+        double volumetricStrain = 0.0;
+        if (!parseFiniteAbaqusDouble(value, volumetricStrain)) {
+            definition.errors.push_back(
+                "*SUPERELASTIC NONASSOCIATED must be a finite volumetric transformation strain");
+            return;
+        }
+        parameters.volumetricTransformationStrain = volumetricStrain;
+    }
+
+    if (rec.hasOption("SHAPE SET FIELD")) {
+        int fieldVariable = 0;
+        if (!parseSetId(rec.option("SHAPE SET FIELD"), fieldVariable) || fieldVariable <= 0) {
+            definition.errors.push_back(
+                "*SUPERELASTIC SHAPE SET FIELD must be a positive user field number");
+            return;
+        }
+        parameters.shapeSetFieldVariable = fieldVariable;
+    }
+
+    const auto firstLine = splitComma(rec.rawLines[0]);
+    const auto secondLine = splitComma(rec.rawLines[1]);
+    const auto hasNonemptyFieldAfter = [](const std::vector<std::string>& fields,
+                                          std::size_t firstExtra) {
+        return fields.size() > firstExtra &&
+            std::any_of(fields.begin() + static_cast<std::ptrdiff_t>(firstExtra), fields.end(),
+                        [](const std::string& field) { return !trim(field).empty(); });
+    };
+
+    std::array<double, 8> firstValues{};
+    if (firstLine.size() < firstValues.size() ||
+        hasNonemptyFieldAfter(firstLine, firstValues.size())) {
+        definition.errors.push_back(
+            "*SUPERELASTIC first data line requires exactly eight values");
+        return;
+    }
+    for (std::size_t i = 0; i < firstValues.size(); ++i) {
+        if (!parseFiniteAbaqusDouble(firstLine[i], firstValues[i])) {
+            definition.errors.push_back(
+                "*SUPERELASTIC first data line contains invalid or non-finite data");
+            return;
+        }
+    }
+
+    if (secondLine.size() < 3 || hasNonemptyFieldAfter(secondLine, 4)) {
+        definition.errors.push_back(
+            "*SUPERELASTIC second data line requires three values, or four with SHAPE SET FIELD");
+        return;
+    }
+    double* secondValues[] = {
+        &parameters.referenceTemperature,
+        &parameters.loadingStressTemperatureSlope,
+        &parameters.unloadingStressTemperatureSlope
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (!parseFiniteAbaqusDouble(secondLine[i], *secondValues[i])) {
+            definition.errors.push_back(
+                "*SUPERELASTIC second data line contains invalid or non-finite data");
+            return;
+        }
+    }
+
+    const bool hasFourthValue = secondLine.size() > 3 && !trim(secondLine[3]).empty();
+    if (parameters.shapeSetFieldVariable) {
+        double triggerValue = 0.0;
+        if (!hasFourthValue ||
+            !parseFiniteAbaqusDouble(secondLine[3], triggerValue)) {
+            definition.errors.push_back(
+                "*SUPERELASTIC with SHAPE SET FIELD requires a finite fourth data value");
+            return;
+        }
+        parameters.shapeSetFieldTriggerValue = triggerValue;
+    } else if (hasFourthValue) {
+        double unusedTriggerValue = 0.0;
+        if (!parseFiniteAbaqusDouble(secondLine[3], unusedTriggerValue)) {
+            definition.errors.push_back(
+                "*SUPERELASTIC fourth data value must be finite");
+            return;
+        }
+        // Keep accepting older decks that append this value, but do not apply
+        // shape setting unless SHAPE SET FIELD identifies the driving variable.
+        parameters.shapeSetFieldTriggerValue = unusedTriggerValue;
+        definition.warnings.push_back(
+            "*SUPERELASTIC fourth data value is retained but inactive without SHAPE SET FIELD");
+    }
+
+    parameters.martensiteYoung = firstValues[0];
+    parameters.martensitePoisson = firstValues[1];
+    parameters.uniaxialTransformationStrain = firstValues[2];
+    parameters.tensileLoadingStartStress = firstValues[3];
+    parameters.tensileLoadingEndStress = firstValues[4];
+    parameters.tensileUnloadingStartStress = firstValues[5];
+    parameters.tensileUnloadingEndStress = firstValues[6];
+    parameters.compressionLoadingStartStress = firstValues[7];
+
+    if (parameters.martensiteYoung <= 0.0 ||
+        parameters.martensitePoisson <= -1.0 || parameters.martensitePoisson >= 0.5 ||
+        parameters.uniaxialTransformationStrain <= 0.0 ||
+        parameters.tensileLoadingStartStress <= 0.0 ||
+        parameters.tensileLoadingEndStress <= parameters.tensileLoadingStartStress ||
+        parameters.tensileUnloadingStartStress <= parameters.tensileUnloadingEndStress ||
+        parameters.tensileUnloadingEndStress <= 0.0 ||
+        parameters.compressionLoadingStartStress <= 0.0) {
+        definition.errors.push_back(
+            "*SUPERELASTIC has physically invalid modulus, Poisson ratio, transformation "
+            "strain, or transformation stress ordering");
+        return;
+    }
+
+    definition.superelastic = std::move(parameters);
+}
+
 void Abaqus_Reader::handlePlastic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     (void)model;
     if (!ctx.currentMaterial) {
@@ -991,13 +1295,77 @@ void Abaqus_Reader::handleSolidSection(const KeywordRecord& rec, FemModle& model
 
 void Abaqus_Reader::handleShellSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const bool composite = rec.hasOption("COMPOSITE");
+    const bool nodalThickness = rec.hasOption("NODAL THICKNESS");
+    const std::string sectionIntegration =
+        Reader_KeyFile::toUpper(Reader_KeyFile::trim(rec.option("SECTION INTEGRATION", "SIMPSON")));
+    if (sectionIntegration != "SIMPSON" && sectionIntegration != "GAUSS") {
+        std::cerr << "[Abaqus_Reader] ERROR: unsupported *SHELL SECTION integration rule '"
+                  << sectionIntegration << "'\n";
+        recordUnknown(rec);
+        return;
+    }
+    if (nodalThickness && rec.hasOption("SHELL THICKNESS")) {
+        std::cerr << "[Abaqus_Reader] ERROR: *SHELL SECTION cannot combine NODAL THICKNESS "
+                      "and SHELL THICKNESS\n";
+        recordUnknown(rec);
+        return;
+    }
+
     auto section = std::make_unique<ShellSection>(rec.option("ELSET"), composite);
     section->setMaterialName(rec.option("MATERIAL"));
-    if (!rec.rawLines.empty() && !composite) {
-        const auto f = splitComma(rec.rawLines.front());
-        double thickness = 1.0;
-        if (!f.empty()) parseDouble(f[0], thickness);
-        section->setThickness(thickness);
+    section->setUsesNodalThickness(nodalThickness);
+    section->setIntegrationRule(sectionIntegration == "GAUSS"
+        ? ShellSection::IntegrationRule::Gauss : ShellSection::IntegrationRule::Simpson);
+
+    if (!composite) {
+        if (rec.rawLines.empty()) {
+            std::cerr << "[Abaqus_Reader] WARNING: *SHELL SECTION has no thickness data line\n";
+        } else {
+            const auto fields = splitComma(rec.rawLines.front());
+            double nominalThickness = 0.0;
+            if (fields.empty() || !parseFiniteAbaqusDouble(fields.front(), nominalThickness) ||
+                nominalThickness <= 0.0) {
+                std::cerr << "[Abaqus_Reader] WARNING: *SHELL SECTION has invalid thickness data '"
+                          << rec.rawLines.front() << "'\n";
+            } else {
+                // Abaqus ignores this scalar when NODAL THICKNESS is active,
+                // but retaining it preserves a valid nominal section value.
+                section->setThickness(nominalThickness);
+                int integrationPoints = sectionIntegration == "GAUSS" ? 3 : 5;
+                if (fields.size() > 1 && !fields[1].empty() &&
+                    (!parseSetId(fields[1], integrationPoints) || integrationPoints <= 0)) {
+                    std::cerr << "[Abaqus_Reader] WARNING: *SHELL SECTION has invalid "
+                                 "through-thickness integration-point count '"
+                              << fields[1] << "'\n";
+                    recordUnknown(rec);
+                    return;
+                }
+                section->setIntegrationPointsThroughThickness(integrationPoints);
+            }
+        }
+    } else {
+        for (const auto& line : rec.rawLines) {
+            const auto fields = splitComma(line);
+            double plyThickness = 0.0;
+            int integrationPoints = sectionIntegration == "GAUSS" ? 2 : 3;
+            if (fields.size() < 3 ||
+                !parseFiniteAbaqusDouble(fields[0], plyThickness) || plyThickness <= 0.0 ||
+                (!fields[1].empty() && !parseSetId(fields[1], integrationPoints)) ||
+                integrationPoints <= 0 || fields[2].empty()) {
+                std::cerr << "[Abaqus_Reader] WARNING: *SHELL SECTION has invalid composite ply row '"
+                          << line << "'\n";
+                continue;
+            }
+            double angle = 0.0;
+            std::string orientation;
+            if (fields.size() > 3 && !fields[3].empty() &&
+                !parseFiniteAbaqusDouble(fields[3], angle)) {
+                orientation = fields[3];
+            }
+            const std::string plyName = fields.size() > 4 ? fields[4] : std::string{};
+            section->addLayer(plyThickness, integrationPoints, fields[2], angle, plyName,
+                              orientation);
+        }
     }
     registerSection(model, ctx, std::move(section));
 }
@@ -1548,7 +1916,7 @@ void Abaqus_Reader::handleEndInstance(const KeywordRecord& rec, FemModle& model,
     ctx.currentInstance = nullptr;
 }
 
-Step& Abaqus_Reader::ensureStep(FemModle& model, Context& ctx) {
+Step& Abaqus_Reader::getOrCreateCurrentStep(FemModle& model, Context& ctx) {
     if (ctx.currentStepIndex < 0) {
         // *STATIC 等步程序出现在 *STEP 之前时补一个缺省步（Abaqus 允许）
         model.addStep(Step("Step-1", Step::Type::Unknown));
@@ -1566,7 +1934,7 @@ void Abaqus_Reader::handleStep(const KeywordRecord& rec, FemModle& model, Contex
     ctx.currentStepIndex = static_cast<int>(model.steps().size()) - 1;
     ctx.currentOutputRequestIndex = -1;
     ctx.awaitingAnalysis = true;
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     if (rec.hasOption("NLGEOM")) {
         const std::string v = toUpper(rec.option("NLGEOM"));
         st.setNlgeomFromInput(v.empty() || v == "YES");
@@ -1595,14 +1963,14 @@ static double parseStepPeriod(const KeywordRecord& rec) {
 
 void Abaqus_Reader::handleStatic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     // 就地确定步类型（不再重建 Step，避免丢失已挂接的 BC/载荷/装配指针）
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     st.setType(Step::Type::Static);
     st.setDefaultNlgeom(false);
     st.setTimePeriod(parseStepPeriod(rec));
 }
 
 void Abaqus_Reader::handleDynamic(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     st.setType(rec.hasOption("EXPLICIT") ? Step::Type::ExplicitDynamic : Step::Type::Unknown);
     // Abaqus/Explicit 默认 NLGEOM=YES；显式 *STEP 中的 NLGEOM=NO 保留用户设置。
     if (st.type() == Step::Type::ExplicitDynamic) st.setDefaultNlgeom(true);
@@ -1610,7 +1978,7 @@ void Abaqus_Reader::handleDynamic(const KeywordRecord& rec, FemModle& model, Con
 }
 
 void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     OutputRequest request;
     const bool field = rec.hasOption("FIELD");
     const bool history = rec.hasOption("HISTORY");
@@ -1641,7 +2009,7 @@ void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Cont
 }
 
 void Abaqus_Reader::handleNodeOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     if (ctx.currentOutputRequestIndex < 0 ||
         static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
         std::cerr << "[Abaqus_Reader] WARNING: *NODE OUTPUT without a preceding *OUTPUT request\n";
@@ -1664,7 +2032,7 @@ void Abaqus_Reader::handleNodeOutput(const KeywordRecord& rec, FemModle& model, 
 }
 
 void Abaqus_Reader::handleElementOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     if (ctx.currentOutputRequestIndex < 0 ||
         static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
         std::cerr << "[Abaqus_Reader] WARNING: *ELEMENT OUTPUT without a preceding *OUTPUT request\n";
@@ -1689,7 +2057,7 @@ void Abaqus_Reader::handleElementOutput(const KeywordRecord& rec, FemModle& mode
 }
 
 void Abaqus_Reader::handleEnergyOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {
-    Step& st = ensureStep(model, ctx);
+    Step& st = getOrCreateCurrentStep(model, ctx);
     if (ctx.currentOutputRequestIndex < 0 ||
         static_cast<std::size_t>(ctx.currentOutputRequestIndex) >= st.outputRequests().size()) {
         std::cerr << "[Abaqus_Reader] WARNING: *ENERGY OUTPUT without a preceding *OUTPUT request\n";

@@ -1,9 +1,13 @@
 #include "ShellElement.h"
 
 #include "../../../../../Core/Section.h"
+#include "../../../../../Core/MaterialPointState.h"
+#include "../../../../../Core/Node.h"
 #include "../../../section/ShellSection.h"
 
 #include <cmath>
+#include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace DGFEM {
@@ -16,6 +20,33 @@ ShellElement::ShellElement(int id, std::string type, const std::vector<int>& nod
         // GenericElement has no reduced-integration flag in its constructor.
         // Keep the shell-specific scheme metadata in the Element base.
         reducedIntegration_ = true;
+    }
+}
+
+void ShellElement::initializeIntegrationPoints(const Material& mat) {
+    GenericElement::initializeIntegrationPoints(mat);
+
+    const auto setPoint = [this](int index, double xi, double eta, double weight) {
+        MaterialPointState* point = integrationPoint(index);
+        if (!point) return;
+        point->setNaturalCoords(xi, eta);
+        point->setWeight(weight);
+    };
+
+    if (numNodes() == 3 && numGaussPoints() == 1) {
+        setPoint(0, 1.0 / 3.0, 1.0 / 3.0, 0.5);
+    } else if (numNodes() == 6 && numGaussPoints() == 3) {
+        setPoint(0, 1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0);
+        setPoint(1, 2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0);
+        setPoint(2, 1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0);
+    } else if ((numNodes() == 4 || numNodes() == 8) && numGaussPoints() == 1) {
+        setPoint(0, 0.0, 0.0, 4.0);
+    } else if ((numNodes() == 4 || numNodes() == 8) && numGaussPoints() == 4) {
+        const double g = 1.0 / std::sqrt(3.0);
+        setPoint(0, -g, -g, 1.0);
+        setPoint(1,  g, -g, 1.0);
+        setPoint(2,  g,  g, 1.0);
+        setPoint(3, -g,  g, 1.0);
     }
 }
 
@@ -50,11 +81,82 @@ double ShellElement::surfaceArea(const double* coords) const {
 }
 
 double ShellElement::sectionThickness() const {
+    const double center = numNodes() == 3 || numNodes() == 6 ? 1.0 / 3.0 : 0.0;
+    return thicknessAt(center, center);
+}
+
+double ShellElement::thicknessAt(double xi, double eta) const {
     if (const Section* sec = section()) {
-        if (const auto* sh = dynamic_cast<const ShellSection*>(sec))
-            return sh->totalThickness();
+        if (const auto* sh = dynamic_cast<const ShellSection*>(sec)) {
+            if (!sh->usesNodalThickness()) return sh->totalThickness();
+            if (!topologyBound())
+                throw std::logic_error("Cannot interpolate shell thickness before topology binding");
+
+            std::vector<double> shape(static_cast<std::size_t>(numNodes()), 0.0);
+            if (numNodes() == 3) {
+                shape = {1.0 - xi - eta, xi, eta};
+            } else if (numNodes() == 6) {
+                const double l1 = 1.0 - xi - eta;
+                const double l2 = xi;
+                const double l3 = eta;
+                shape = {l1 * (2.0 * l1 - 1.0),
+                         l2 * (2.0 * l2 - 1.0),
+                         l3 * (2.0 * l3 - 1.0),
+                         4.0 * l1 * l2,
+                         4.0 * l2 * l3,
+                         4.0 * l3 * l1};
+            } else if (numNodes() == 4) {
+                shape = {0.25 * (1.0 - xi) * (1.0 - eta),
+                         0.25 * (1.0 + xi) * (1.0 - eta),
+                         0.25 * (1.0 + xi) * (1.0 + eta),
+                         0.25 * (1.0 - xi) * (1.0 + eta)};
+            } else if (numNodes() == 8) {
+                shape = {
+                    -0.25 * (1.0 - xi) * (1.0 - eta) * (1.0 + xi + eta),
+                    -0.25 * (1.0 + xi) * (1.0 - eta) * (1.0 - xi + eta),
+                    -0.25 * (1.0 + xi) * (1.0 + eta) * (1.0 - xi - eta),
+                    -0.25 * (1.0 - xi) * (1.0 + eta) * (1.0 + xi - eta),
+                    0.5 * (1.0 - xi * xi) * (1.0 - eta),
+                    0.5 * (1.0 + xi) * (1.0 - eta * eta),
+                    0.5 * (1.0 - xi * xi) * (1.0 + eta),
+                    0.5 * (1.0 - xi) * (1.0 - eta * eta)};
+            } else {
+                throw std::logic_error("NODAL THICKNESS interpolation is unsupported for shell type " +
+                                       type());
+            }
+
+            double thickness = 0.0;
+            for (int a = 0; a < numNodes(); ++a) {
+                const Node* nd = node(a);
+                const auto nodalValue = nd ? nd->nodalThickness() : std::nullopt;
+                if (!nodalValue)
+                    throw std::logic_error("NODAL THICKNESS is missing at node " +
+                                           std::to_string(nodeId(a)) + " of shell element " +
+                                           std::to_string(getId()));
+                thickness += shape[static_cast<std::size_t>(a)] * *nodalValue;
+            }
+            if (!std::isfinite(thickness) || thickness <= 0.0)
+                throw std::domain_error("Interpolated shell thickness is not positive and finite for element " +
+                                        std::to_string(getId()));
+            return thickness;
+        }
     }
     return 1.0;
+}
+
+double ShellElement::thicknessAtIntegrationPoint(int gaussPointIndex) const {
+    const MaterialPointState* point = integrationPoint(gaussPointIndex);
+    if (!point)
+        throw std::out_of_range("Shell integration-point index is out of range");
+    const auto& natural = point->naturalCoords();
+    return thicknessAt(natural[0], natural[1]);
+}
+
+std::vector<double> ShellElement::layerThicknessesAtIntegrationPoint(int gaussPointIndex) const {
+    const double totalThickness = thicknessAtIntegrationPoint(gaussPointIndex);
+    const auto* shell = dynamic_cast<const ShellSection*>(section());
+    if (!shell) return {totalThickness};
+    return shell->layerThicknessesForTotal(totalThickness);
 }
 
 } // namespace DGFEM

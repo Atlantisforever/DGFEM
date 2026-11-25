@@ -3,6 +3,7 @@
 #include <array>
 #include <bitset>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace DGFEM {
@@ -16,10 +17,11 @@ class DofManager;
 // 源 Part 和实例 Part 持有各自的节点。模型与 Assembly 的直属节点由 FemModle 持有。
 // 模型的 nodes() 提供计算节点的非拥有视图。
 //
-// 自由度布局（Vector 按 kMaxDof 容量预留，多场耦合扩展无需改结构）：
-//   分量 0..2           平动 ux, uy, uz（实体单元）
-//   分量 3..5           转动 rx, ry, rz（壳/梁单元）
-//   分量 6..kMaxDof-1   多场耦合预留（温度、孔压、浓度、电势等）
+// 自由度槽位（内部下标 = 常规 Abaqus DOF 编号 - 1）：
+//   槽位 0..5            机械自由度 1..6（平动/转动）
+//   槽位 6..33           常规 Abaqus DOF 7..34（翘曲、压力、温度及其他场变量）
+// 预留容量仅提供编号和值的存储；某个元素/分析是否激活该 DOF、其物理方程是否实现，
+// 仍由元素布局和相应物理场求解器分别决定。
 //
 // 成员关系（裸指针 + unique_ptr，双向）：
 //   Node -> Element   elements_   本节点所连接的单元（反向邻接，双向绑定的回程）
@@ -35,13 +37,24 @@ public:
     static constexpr int kNDofTrans = 3;              // 平动自由度数（ux, uy, uz）
     static constexpr int kNDofRot   = 3;              // 转动自由度数（rx, ry, rz）
     static constexpr int kNDof      = kNDofTrans + kNDofRot;   // 力学自由度数 = 6
-    static constexpr int kNDofReserve = 4;            // 多场耦合预留自由度数
-    static constexpr int kMaxDof = kNDof + kNDofReserve;  // 每节点自由度容量 = 10
+    static constexpr int kMaxAbaqusDofNumber = 34;    // 当前 Abaqus 常规节点 DOF 编号上限
+    static constexpr int kMaxDof = kMaxAbaqusDofNumber; // 内部槽位 0..33 对应 Abaqus DOF 1..34
+    static constexpr int kNDofReserve = kMaxDof - kNDof; // 力学 DOF 以外的常规场自由度容量
 
     // ---- 自由度分量索引（0-based）----
-    static constexpr int kDofUx = 0, kDofUy = 1, kDofUz = 2;   // 平动
-    static constexpr int kDofRx = 3, kDofRy = 4, kDofRz = 5;   // 转动
-    static constexpr int kDofField0 = kNDof;                   // 多场预留起始分量
+    static constexpr int dofIndexFromAbaqusNumber(int number) noexcept { return number - 1; }
+    static constexpr int kDofUx = 0, kDofUy = 1, kDofUz = 2;
+    static constexpr int kDofRx = 3, kDofRy = 4, kDofRz = 5;
+    static constexpr int kDofWarping = 6;
+    static constexpr int kDofPressure = 7;
+    static constexpr int kDofElectricPotential = 8;
+    static constexpr int kDofConnectorMaterialFlow = 9;
+    static constexpr int kDofTemperature = 10;
+    static constexpr int kDofSlurryConcentration = 30;
+    static constexpr int kDofElectrolytePotential = 31;
+    static constexpr int kDofIonConcentration = 32;
+    static constexpr int kDofSpeciesConcentration = 33;
+    static constexpr int kDofField0 = 6; // 兼容旧名称；并非所有多场变量的统一起始位置
 
     Node() : Node(0, 0, 0., 0., 0.) {}
     Node(int id, double x, double y, double z = 0.0)
@@ -53,13 +66,16 @@ public:
     int getId() const { return id_; }           // 模型内唯一节点编号
     int externalId() const { return externalId_; }  // INP 中的原始节点号（作用域内唯一）
 
-    // ---- 局部自由度 -> 整体自由度 映射（组装专用）----
-    // 本节点 kNDof=6 个局部自由度（0..2 平动、3..5 转动），各自映射到
-    // 整体系统的一个自由度编号；Vector 按 kMaxDof 容量预留（多场自由度
-    // 映射留待多场耦合阶段），-1 = 未映射
-    int globalDof(int localDof) const { return globalDofs_[static_cast<size_t>(localDof)]; }
-    int globalDofForInputComponent(int component) const {
-        return component >= 1 && component <= kMaxDof ? globalDof(component - 1) : -1;
+    // ---- 节点自由度槽位 -> 整体方程号映射（组装专用）----
+    // 对常规 Abaqus DOF，内部槽位为 Abaqus DOF 编号减一；-1 表示该自由度未激活/未编号。
+    int globalDof(int localDof) const {
+        return localDof >= 0 && localDof < kMaxDof
+            ? globalDofs_[static_cast<size_t>(localDof)] : -1;
+    }
+    // 根据 INP/Abaqus 的 1-based DOF 编号查询全局方程号。
+    int globalDofForInputComponent(int abaqusDofNumber) const {
+        return abaqusDofNumber >= 1 && abaqusDofNumber <= kMaxAbaqusDofNumber
+            ? globalDof(dofIndexFromAbaqusNumber(abaqusDofNumber)) : -1;
     }
     const std::vector<int>& globalDofs() const { return globalDofs_; }
     using DofMask = std::bitset<kMaxDof>;
@@ -73,6 +89,11 @@ public:
     void setCoords(double x, double y, double z = 0.0);
     const std::array<double, kDim>& inputCoordinates() const { return inputCoordinates_; }
     void setInputCoordinates(double x, double y, double z);
+
+    // 可选的节点厚度场值；仅在所属 ShellSection 启用 NODAL THICKNESS 时使用。
+    std::optional<double> nodalThickness() const { return nodalThickness_; }
+    void setNodalThickness(double thickness);
+    void clearNodalThickness() noexcept { nodalThickness_.reset(); }
 
     // ---- 平动运动学（分量 0..2）----
     double  disp(int c) const { return disp_[static_cast<size_t>(c)]; }
@@ -115,7 +136,7 @@ public:
     double& angAccelRef(int c)    { return accel_[kDofRx + c]; }
     void    setAngAccel(int c, double v) { angAccelRef(c) = v; }
 
-    // ---- 通用自由度访问（分量 0..kMaxDof-1，多场耦合预留）----
+    // ---- 通用节点自由度值访问（内部槽位 0..kMaxDof-1）----
     double  dof(int i) const { return disp_[static_cast<size_t>(i)]; }
     double& dofRef(int i)    { return disp_[static_cast<size_t>(i)]; }
     void    setDof(int i, double v) { dofRef(i) = v; }
@@ -158,8 +179,9 @@ private:
     // 装配坐标和输入坐标各保存三个分量。
     std::array<double, kDim> xyz_{};
     std::array<double, kDim> inputCoordinates_{};
-    // 运动学按 kMaxDof 容量以 Vector 预留存储（平动+转动+多场）
-    // （集中质量/转动惯量随显式求解阶段接入；阶段二不做任何求解计算）
+    // 节点厚度场的可选值；未设置表示使用截面自身的均匀厚度。
+    std::optional<double> nodalThickness_;
+    // 节点解变量按常规 DOF 槽位存储；具体物理场是否参与求解取决于相应求解器。
     std::vector<double> disp_  = std::vector<double>(kMaxDof, 0.0);
     // 整数时间层速度 v^n：输出、速度边界条件和时间层记录使用
     std::vector<double> vel_   = std::vector<double>(kMaxDof, 0.0);

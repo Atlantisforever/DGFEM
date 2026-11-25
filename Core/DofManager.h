@@ -17,7 +17,7 @@ class DofManager {
 public:
     struct NodeDof {
         Node* node;    // 类间联络。由全局方程号反查节点，节点由其所属网格或模型持有
-        int component; // 节点内从 0 开始的分量下标，与 Node::globalDof() 对应
+        int component; // 节点内部 0-based DOF 槽位；常规 Abaqus DOF 编号 = component + 1
     };
 
     // 表示方程编号与定位向量已经建立。几何、材料和边界的求解前校验由求解入口负责。

@@ -2,6 +2,7 @@
 
 #include "../../Generic/GenericElement.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -24,11 +25,19 @@ public:
     ShellElement(int id, std::string type, const std::vector<int>& nodeIds,
                  int vtkType, int numGaussPoints, bool reducedIntegration = false);
 
+    void initializeIntegrationPoints(const Material& mat) override;
+
     // 中面面积：coords 布局 [3*a+c]，对任意平面多边形（含翘曲四边形）有效
     double surfaceArea(const double* coords) const;
 
-    // 从 Section 读取壳厚（非壳截面返回 1.0）
+    // 无位置参数时返回均匀截面厚度；节点厚度场下返回单元中心插值值。
     double sectionThickness() const;
+
+    // 使用 *SHELL SECTION 的节点厚度选项时，按壳单元形函数插值；
+    // 均匀厚度截面直接返回 Section 厚度。
+    double thicknessAt(double xi, double eta) const;
+    double thicknessAtIntegrationPoint(int gaussPointIndex) const;
+    std::vector<double> layerThicknessesAtIntegrationPoint(int gaussPointIndex) const;
 
     // NOTE: Reserved section for future data members — add related content here.
     // (Currently empty by design: all data lives in the top-level base class Element.)

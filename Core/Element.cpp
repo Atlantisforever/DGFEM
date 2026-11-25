@@ -1,12 +1,15 @@
 #include "Element.h"
 
 #include <unordered_map>
+#include <stdexcept>
 
 #include "Node.h"
+#include "Section.h"
 #include "Material.h"
 #include "MaterialPointState.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS4.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S4R.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/ShellElement.h"
 #include "../EngineModle/FEMModel/Element/Generic/GenericElement.h"
 #include "../EngineModle/FEMModel/Element/Generic/ElementFamilies.h"
 #include "../EngineModle/FEMModel/Element/Generic/SpecializedElements.h"
@@ -86,12 +89,15 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
              t == "CONN3D2") geometryShape_ = GeometryShape::Line2;
     else if (t == "T2D3" || t == "T3D3" || t == "B22" || t == "B32" || t == "B33") geometryShape_ = GeometryShape::Line3;
     else if (t == "CPS3" || t == "CPE3" || t == "CAX3" || t == "S3" ||
+             t == "S3T" || t == "S3RT" ||
              t == "R3D3") geometryShape_ = GeometryShape::Triangle3;
     else if (t == "CPS6" || t == "CPE6" || t == "CAX6" || t == "S6" ||
              t == "COH2D6") geometryShape_ = GeometryShape::Triangle6;
-    else if (t == "CPS4" || t == "CPE4" || t == "CAX4" || t == "S4" || t == "S4R" ||
+    else if (t == "CPS4" || t == "CPE4" || t == "CAX4" ||
+             t == "S4" || t == "S4R" || t == "S4T" || t == "S4RT" ||
              t == "COH2D4" || t == "R3D4") geometryShape_ = GeometryShape::Quad4;
-    else if (t == "CPS8" || t == "CPE8" || t == "CAX8" || t == "S8" || t == "S8R") geometryShape_ = GeometryShape::Quad8;
+    else if (t == "CPS8" || t == "CPE8" || t == "CAX8" ||
+             t == "S8" || t == "S8R" || t == "S8RT") geometryShape_ = GeometryShape::Quad8;
     else if (t == "C3D4") geometryShape_ = GeometryShape::Tetra4;
     else if (t == "C3D10") geometryShape_ = GeometryShape::Tetra10;
     else if (t == "C3D8" || t == "C3D8R") geometryShape_ = GeometryShape::Hex8;
@@ -135,9 +141,30 @@ bool Element::integrationPointsValid() const {
 }
 
 std::optional<ElementDofLayout> Element::dofLayout() const {
-    enum class Components { Plane, Space, PlaneBeam, SpaceFrame, Rotation };
+    // 按单元每个局部节点所使用的自由度组合分类。
+    // 这些分类描述的是节点自由度分量，不是单元的几何维数或自由度总数。
+    enum class Components {
+        Plane,      // 每个局部节点使用 Ux、Uy
+        Space,      // 每个局部节点使用 Ux、Uy、Uz
+        PlaneBeam,  // 每个局部节点使用 Ux、Uy、Rz
+        SpaceFrame, // 每个局部节点使用 Ux、Uy、Uz、Rx、Ry、Rz
+        Rotation,   // 每个局部节点使用 Rx、Ry、Rz
+        Temperature,       // 仅温度 DOF 11
+        PlaneTemperature,  // 平面位移 DOF 1、2 + 温度 DOF 11
+        SpaceTemperature,  // 三维位移 DOF 1、2、3 + 温度 DOF 11
+        SpacePorePressure, // 三维位移 DOF 1、2、3 + 孔隙压力 DOF 8
+        AcousticPressure,  // 仅声压 DOF 8
+        StructuralTemperature, // 结构机械 DOF + 由截面确定的厚度温度 DOF
+        StructuralTemperatureCornerOnly // 同上，但温度 DOF 只在角点节点激活
+    };
+
+    // 每种单元类型对应的节点数，以及该单元每个节点采用的自由度组合。
     struct LayoutSpec { int nodeCount; Components components; };
+
+    // 缩短后续布局表和 switch 中的枚举名称。
     using C = Components;
+
+    // 以单元类型为键，登记其预期节点数和每节点自由度组合。
     static const std::unordered_map<std::string, LayoutSpec> layouts{
         {"CPS3", {3, C::Plane}}, {"CPS4", {4, C::Plane}}, {"CPS4R", {4, C::Plane}},
         {"CPS6", {6, C::Plane}}, {"CPS8", {8, C::Plane}}, {"CPS8R", {8, C::Plane}},
@@ -157,6 +184,9 @@ std::optional<ElementDofLayout> Element::dofLayout() const {
         {"B31", {2, C::SpaceFrame}}, {"B32", {3, C::SpaceFrame}}, {"B33", {2, C::SpaceFrame}},
         {"S3", {3, C::SpaceFrame}}, {"S3R", {3, C::SpaceFrame}},
         {"S4", {4, C::SpaceFrame}}, {"S4R", {4, C::SpaceFrame}}, {"S8R", {8, C::SpaceFrame}},
+        {"S3T", {3, C::StructuralTemperature}}, {"S3RT", {3, C::StructuralTemperature}},
+        {"S4T", {4, C::StructuralTemperature}}, {"S4RT", {4, C::StructuralTemperature}},
+        {"S8RT", {8, C::StructuralTemperatureCornerOnly}},
         // Abaqus surface facets have translational DOFs 1, 2, 3 (no nodal rotations).
         {"SFM3D3", {3, C::Space}}, {"SFM3D4", {4, C::Space}}, {"SFM3D4R", {4, C::Space}},
         {"SFM3D6", {6, C::Space}}, {"SFM3D8", {8, C::Space}}, {"SFM3D8R", {8, C::Space}},
@@ -166,9 +196,19 @@ std::optional<ElementDofLayout> Element::dofLayout() const {
         {"GK3D12M", {12, C::Space}}, {"GK3D18", {18, C::Space}},
         {"MASS", {1, C::Space}}, {"ROTARYI", {1, C::Rotation}},
         {"SPRINGA", {2, C::Space}},
+        // 当前接入自由度映射的部分热、孔压、声学单元；单元物理求解仍需各自实现。
+        {"DC1D2", {2, C::Temperature}}, {"DC2D4", {4, C::Temperature}},
+        {"CAX4RT", {4, C::PlaneTemperature}}, {"C3D8T", {8, C::SpaceTemperature}},
+        {"C3D8P", {8, C::SpacePorePressure}},
+        {"AC1D2", {2, C::AcousticPressure}}, {"AC3D8", {8, C::AcousticPressure}},
+        {"ACIN3D8", {8, C::AcousticPressure}},
     };
     const auto spec = layouts.find(type());
     if (spec == layouts.end() || spec->second.nodeCount != numNodes()) return std::nullopt;
+
+    if (type() == "S3T" || type() == "S3RT" || type() == "S4T" ||
+        type() == "S4RT" || type() == "S8RT")
+        return std::nullopt;
 
     const auto count = static_cast<std::size_t>(numNodes());
     using N = Node;
@@ -179,8 +219,76 @@ std::optional<ElementDofLayout> Element::dofLayout() const {
         case C::SpaceFrame: return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofUz,
                                                                      N::kDofRx, N::kDofRy, N::kDofRz});
         case C::Rotation: return ElementDofLayout::uniform(count, {N::kDofRx, N::kDofRy, N::kDofRz});
+        case C::Temperature: return ElementDofLayout::uniform(count, {N::kDofTemperature});
+        case C::PlaneTemperature:
+            return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofTemperature});
+        case C::SpaceTemperature:
+            return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofUz,
+                                                       N::kDofTemperature});
+        case C::SpacePorePressure:
+            return ElementDofLayout::uniform(count, {N::kDofUx, N::kDofUy, N::kDofUz,
+                                                       N::kDofPressure});
+        case C::AcousticPressure: return ElementDofLayout::uniform(count, {N::kDofPressure});
+        // 这两类必须经过下面的截面感知重载生成完整布局。
+        case C::StructuralTemperature:
+        case C::StructuralTemperatureCornerOnly:
+            return std::nullopt;
     }
     return std::nullopt;
+}
+
+std::optional<ElementDofLayout> Element::dofLayout(const Section* section) const {
+    // 优先使用只依赖单元类型和节点数的基础布局。
+    const auto baseLayout = dofLayout();
+    if (baseLayout) return baseLayout;
+
+    // 当前登记的热—结构壳单元需要截面信息来确定厚度方向温度自由度。
+    const bool structuralTemperature = type() == "S3T" || type() == "S3RT" ||
+                                       type() == "S4T" || type() == "S4RT" ||
+                                       type() == "S8RT";
+    if (!structuralTemperature) return std::nullopt;
+
+    // 防止单元名称与实际连接节点数不一致时生成错误的局部布局。
+    const int expectedNodeCount = type() == "S3T" || type() == "S3RT" ? 3 :
+                                  type() == "S4T" || type() == "S4RT" ? 4 : 8;
+    if (numNodes() != expectedNodeCount) return std::nullopt;
+
+    // 温度自由度数量由壳截面的厚度方向积分点数决定，而不是固定为一个温度 DOF。
+    if (!section)
+        throw std::runtime_error("Thermally coupled structural element " + type() +
+                             " requires a section defining temperature DOFs");
+
+    int temperatureCount = 0;
+    try {
+        const auto sectionTemperatureCount = section->sectionTemperatureDofCount();
+        if (!sectionTemperatureCount)
+            throw std::logic_error("section does not define thickness temperature DOFs");
+        temperatureCount = *sectionTemperatureCount;
+    } catch (const std::exception& error) {
+        throw std::runtime_error("Thermally coupled structural element " + type() +
+                             " has an invalid thermal section: " + error.what());
+    }
+
+    // S8RT 的机械自由度覆盖全部节点，但温度自由度只在前四个角点激活；
+    // S3T、S3RT、S4T、S4RT 的温度自由度则覆盖所有节点。
+    const std::size_t nodeCount = static_cast<std::size_t>(numNodes());
+    const bool cornerTemperaturesOnly = type() == "S8RT";
+    const std::size_t temperatureNodeCount =
+        cornerTemperaturesOnly ? std::size_t{4} : nodeCount;
+
+    // 按局部节点顺序组织单元向量：先放该节点的机械分量，再放其厚度温度分量。
+    ElementDofLayout layout;
+    layout.entries.reserve(nodeCount * Node::kNDof +
+                           temperatureNodeCount * static_cast<std::size_t>(temperatureCount));
+    for (std::size_t localNode = 0; localNode < nodeCount; ++localNode) {
+        for (int component = 0; component < Node::kNDof; ++component)
+            layout.entries.push_back({localNode, component});
+
+        if (localNode >= temperatureNodeCount) continue;
+        for (int point = 0; point < temperatureCount; ++point)
+            layout.entries.push_back({localNode, Node::kDofTemperature + point});
+    }
+    return layout;
 }
 
 const char* Element::categoryName(Category category) {
@@ -341,8 +449,10 @@ ElementNodeCount connectivityNodeCount(const std::string& type) {
         {"C3D8", {8, 8}}, {"C3D8R", {8, 8}}, {"C3D8T", {8, 8}}, {"C3D8P", {8, 8}},
         {"C3D10", {10, 10}}, {"C3D10H", {10, 10}}, {"C3D15", {15, 15}}, {"C3D15R", {15, 15}},
         {"C3D20", {20, 20}}, {"C3D20R", {20, 20}},
-        {"S3", {3, 3}}, {"S3R", {3, 3}}, {"S4", {4, 4}}, {"S4R", {4, 4}},
+        {"S3", {3, 3}}, {"S3R", {3, 3}}, {"S3T", {3, 3}}, {"S3RT", {3, 3}},
+        {"S4", {4, 4}}, {"S4R", {4, 4}}, {"S4T", {4, 4}}, {"S4RT", {4, 4}},
         {"S6", {6, 6}}, {"S8", {8, 8}}, {"S8R", {8, 8}}, {"S9", {9, 9}},
+        {"S8RT", {8, 8}},
         {"R3D3", {3, 3}}, {"R3D4", {4, 4}},
         {"COH2D4", {4, 4}}, {"COH2D6", {6, 6}}, {"COH3D6", {6, 6}},
         {"COH3D8", {8, 8}}, {"COH3D15", {15, 15}},
@@ -375,6 +485,15 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
         return std::make_unique<S4R>(id, nodeIds, t, true);  // 1 点缩减积分
     if (t == "S4" && nn == 4)
         return std::make_unique<S4>(id, nodeIds);            // 独立的全积分壳单元实现
+    if ((t == "S3T" && nn == 3) || (t == "S3RT" && nn == 3) ||
+        (t == "S4T" && nn == 4) || (t == "S4RT" && nn == 4) ||
+        (t == "S8RT" && nn == 8)) {
+        const Spec spec = specFor(t, nn);
+        const bool reduced = t == "S4RT" || t == "S8RT";
+        const int inPlaneIntegrationPoints = t == "S4RT" ? 1 : spec.numGauss;
+        return std::make_unique<ShellElement>(id, t, nodeIds, spec.vtkType,
+                                               inPlaneIntegrationPoints, reduced);
+    }
     if (t == "CPS4" && nn == 4)
         return std::make_unique<CPS4>(id, nodeIds);
     if (t == "CPE4" && nn == 4)

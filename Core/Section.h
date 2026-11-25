@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -48,6 +49,9 @@ public:
 
     // ---- 几何厚度：实体/梁截面默认 1.0，壳截面为总厚度 ----
     virtual double thickness() const { return 1.0; }
+
+    // 截面驱动的节点温度自由度数；热壳/热梁截面按各自厚度积分规则提供。
+    virtual std::optional<int> sectionTemperatureDofCount() const { return std::nullopt; }
 
     // ---- 材料指针（Abaqus: Section 组织 Material）----
     // 材料在读取期先以名字记录，模型装配期解析为指针并写入此处。
