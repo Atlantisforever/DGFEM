@@ -4,9 +4,12 @@
 #include <stdexcept>
 
 #include "Node.h"
+#include "Part.h"
 #include "Section.h"
 #include "Material.h"
 #include "MaterialPointState.h"
+#include "TimeControl.h"
+#include "../EngineModle/FEMModel/FemModle.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS4.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S4R.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/ShellElement.h"
@@ -71,6 +74,53 @@
 #include <string>
 
 namespace DGFEM {
+
+double Element::getTimeInc() const {
+
+
+
+    return 0;
+}
+
+void Element::ComputeMass() const {
+    if (!part_ || !part_->model() || !part_->model()->dofManager().ready()) {
+        throw std::runtime_error("element mass requires an assembled DOF layout");
+    }
+
+    try {
+        const Section* section = this->section();
+        const Material* material = nullptr;
+        if (section) {
+            material = section->material();
+            if (!section->materialName().empty() && !material) {
+                throw std::runtime_error("unresolved material '" + section->materialName() + "'");
+            }
+        }
+        if (!integrationPointsValid() ||
+            (material && numGaussPoints() > 0 && integrationPoints().empty())) {
+            throw std::runtime_error("missing or invalid material points");
+        }
+
+        const ElementDofLayout& layout = part_->model()->dofManager().layout(*this);
+        const std::vector<double> local = explicitMass(layout, material);
+        if (local.size() != layout.entries.size()) {
+            throw std::runtime_error("mass size does not match the element DOF layout");
+        }
+
+        for (std::size_t i = 0; i < local.size(); ++i) {
+            const ElementDofLayout::Entry& entry = layout.entries[i];
+            Node& node = *nodes_[entry.nodeIndex];
+            node.addDofMass(entry.component, local[i]);
+        }
+    } catch (const std::exception& error) {
+        throw std::runtime_error("Part '" + part_->name() + "', element " +
+                                 std::to_string(getId()) + " (" + type() + "): " + error.what());
+    }
+}
+
+std::vector<double> Element::explicitMass(const ElementDofLayout&, const Material*) const {
+    throw std::runtime_error("explicit mass is unavailable for element type " + type());
+}
 
 Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
                  int dimension, Category category, int vtkType,
@@ -335,6 +385,58 @@ std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Mater
         throw;
     }
     return integrationPoints_;
+}
+
+void Element::getIntForce(const Step& /*step*/, TimeControl* clock) const {
+    if (!clock) throw std::runtime_error("internal force requires a time controller");
+    if (!part_ || !part_->model() || !part_->model()->dofManager().ready()) {
+        throw std::runtime_error("internal force requires an assembled DOF layout");
+    }
+    const ElementDofLayout& layout = part_->model()->dofManager().layout(*this);
+    const std::size_t count = layout.entries.size();
+
+    // 2.i 按单元局部自由度顺序收集位移、整步速度和半步速度。
+    std::vector<double> disp;
+    std::vector<double> vel;
+    std::vector<double> halfVel;
+    disp.reserve(count);
+    vel.reserve(count);
+    halfVel.reserve(count);
+    for (const ElementDofLayout::Entry& entry : layout.entries) {
+        const Node& node = *nodes_[entry.nodeIndex];
+        const int comp = entry.component;
+        const Node::DofMotion motion = node.Motion(comp);
+        disp.push_back(motion.disp);
+        vel.push_back(node.dofVel(comp));
+        halfVel.push_back(motion.halfVel);
+    }
+
+    // 2.ii 单元等效内力和阻尼力按局部自由度排列，分别清零。
+    std::vector<double> intForce(count, 0.0);
+    std::vector<double> dampForce(count, 0.0);
+
+    // 2.iii 遍历材料积分点。初始应力也参与积分。
+    for (MaterialPointState* point : integrationPoints()) {
+        if (!point) throw std::runtime_error("invalid committed integration point");
+
+        // 预留：由节点运动计算变形度量 D、F 和 E。
+        // 预留：更新积分点的试算应变、应力和材料历史变量，增量验收后提交。
+        // 预留：计算 B 和积分测度，将 Bᵀσ w |J| 累加到等效内力。
+        // 预留：读取 step.bulkViscosity()，由半步速度计算变形率。
+        // 按单元公式积分人工黏性贡献，将等效阻尼力或力矩累加到 dampForce。
+    }
+
+    // 积分完成后，分别将内力和阻尼力累加到节点的对应自由度。
+    for (std::size_t i = 0; i < count; ++i) {
+        const ElementDofLayout::Entry& entry = layout.entries[i];
+        Node& node = *nodes_[entry.nodeIndex];
+        node.addIntForce(entry.component, intForce[i]);
+        node.addDampForce(entry.component, dampForce[i]);
+    }
+}
+
+void Element::getExtForce(const DistributedLoad&, const std::string&, double, bool) const {
+    throw std::runtime_error("distributed load is unavailable for element type " + type());
 }
 
 std::string Element::dimensionLabel() const {

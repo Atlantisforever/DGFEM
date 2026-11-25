@@ -11,6 +11,26 @@ project(DGFEM LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    # Ninja compares the localized /showIncludes prefix byte for byte.
+    # Read the compiler output without console-code-page conversion.
+    set(include_probe "${CMAKE_BINARY_DIR}/CMakeFiles/DgfemIncludes")
+    file(MAKE_DIRECTORY "${include_probe}")
+    file(WRITE "${include_probe}/dgfem_dep_probe.h" "\n")
+    file(WRITE "${include_probe}/probe.cpp" "#include \"dgfem_dep_probe.h\"\n")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}" /nologo /utf-8 /showIncludes /Zs probe.cpp
+        WORKING_DIRECTORY "${include_probe}"
+        OUTPUT_VARIABLE include_output
+        RESULT_VARIABLE include_result
+        ENCODING NONE
+    )
+    if(include_result EQUAL 0 AND include_output MATCHES
+       "(^|\n)([^\r\n]*[ \t])[A-Za-z]:[^\r\n]*dgfem_dep_probe\\.h")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "${CMAKE_MATCH_2}")
+    endif()
+endif()
+
 if(MSVC)
     add_compile_options(/utf-8 /EHsc)
     add_link_options("$<$<CONFIG:Debug>:/DEBUG>")

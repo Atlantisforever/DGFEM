@@ -148,7 +148,13 @@ public:
     void addMassScaling(MassScaling* scaling) { if (scaling) massScalings_.push_back(scaling); }
     const std::vector<MassScaling*>& massScalings() const { return massScalings_; }
     void setBulkViscosity(std::unique_ptr<BulkViscosity> viscosity) { bulkViscosity_ = std::move(viscosity); }
-    const BulkViscosity* bulkViscosity() const { return bulkViscosity_.get(); }
+    const BulkViscosity* bulkViscosity() const {
+        if (bulkViscosity_) return bulkViscosity_.get();
+        if (type_ != Type::ExplicitDynamic) return nullptr;
+
+        static constexpr BulkViscosity defaults;
+        return &defaults;
+    }
 
 private:
     std::string name_;

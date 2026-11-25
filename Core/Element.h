@@ -14,6 +14,9 @@ class Node;
 class Part;
 class Section;
 class Material;
+class TimeControl;
+class Step;
+class DistributedLoad;
 
 struct ElementNodeCount {
     int minimum;
@@ -149,6 +152,16 @@ public:
     // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
 
+    // 校验单元状态，计算并装配节点平动质量和转动惯量。
+    void ComputeMass() const;
+    // 派生单元按自身的集中规则返回局部质量，顺序与 layout 一致。
+    virtual std::vector<double> explicitMass(const ElementDofLayout& layout,
+                                             const Material* material) const;
+    virtual double getTimeInc() const;
+    virtual void getIntForce(const Step& step, TimeControl* clock) const;
+    virtual void getExtForce(const DistributedLoad& load, const std::string& face,
+                             double magnitude, bool nlgeom) const;
+
 protected:
     // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成
     // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
@@ -176,10 +189,6 @@ protected:
     Part* part_ = nullptr;                            // 非拥有回指，通向持有本单元的 Part 及其 Instance
     const Section* section_ = nullptr;                // 非拥有引用，访问所属 Part 的计算截面及模型材料
     std::vector<MaterialPointState*> integrationPoints_; // 单元持有积分点，由 clearIntegrationPoints() 逐个释放
-
-    // NOTE: Future data members are to be added HERE in this top-level base class,
-    // kept clearly separated in the section above;
-    // derived classes must stay free of data members.
 };
 
 // 工厂：由 Abaqus 单元类型字符串（大小写不敏感）创建具体单元对象。
@@ -189,5 +198,3 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
                                              const std::vector<int>& nodeIds);
 
 } // namespace DGFEM
-
-

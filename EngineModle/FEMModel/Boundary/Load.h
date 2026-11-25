@@ -24,6 +24,15 @@ private:
     std::string amplitudeName_; // AMPLITUDE= 引用模型持有的幅值曲线
 };
 
+// OP=NEW 可以独立出现，清除同类载荷。
+class LoadReset final : public Load {
+public:
+    explicit LoadReset(std::string kind) : Load(""), kind_(std::move(kind)) {}
+    std::string kind() const override { return kind_; }
+private:
+    std::string kind_;
+};
+
 // 集中力：*CLOAD  target, dof, magnitude
 class ConcentratedLoad : public Load {
 public:
@@ -42,16 +51,18 @@ private:
 // 分布载荷：*DLOAD  elsetOrElem, label(如 P/P1), magnitude
 class DistributedLoad : public Load {
 public:
-    DistributedLoad(std::string target, std::string label, double magnitude)
-        : Load(std::move(target)), label_(std::move(label)), magnitude_(magnitude) {}
+    DistributedLoad(std::string target, std::string label, double magnitude, bool surface = false)
+        : Load(std::move(target)), label_(std::move(label)), magnitude_(magnitude), surface_(surface) {}
 
-    std::string kind() const override { return "DLOAD"; }
+    std::string kind() const override { return surface_ ? "DSLOAD" : "DLOAD"; }
+    bool surface() const noexcept { return surface_; }
     const std::string& label() const { return label_; }
     double magnitude() const { return magnitude_; }
 
 private:
     std::string label_;
     double magnitude_ = 0.0;
+    bool surface_ = false;
 };
 
 } // namespace DGFEM

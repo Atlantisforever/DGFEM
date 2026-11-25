@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace DGFEM {
@@ -57,6 +58,11 @@ public:
     const Material* material() const { return material_; }
     void            setMaterial(const Material* m) { material_ = m; }
 
+    // 经材料工厂创建同类型试算点，复制本点已提交的数值与归属。
+    std::unique_ptr<MaterialPointState> makeTrial() const;
+    // 提交由本点创建的试算状态。从属关系和积分点地址保持不变。
+    void commitTrial(MaterialPointState& trial) noexcept;
+
     // ---- 几何 / 积分信息 ----
     double detJ() const { return detJ_; }
     void   setDetJ(double v) { detJ_ = v; }
@@ -89,6 +95,11 @@ public:
     void clear();
 
     double vonMises() const;
+
+protected:
+    // 有独立成员的派生状态在此复制和提交其附加数据。
+    virtual void copyExtra(const MaterialPointState&) {}
+    virtual void commitExtra(MaterialPointState&) noexcept {}
 
 private:
     // 应变分量（本积分点）：Vector 预留 6 个分量位置（kNumStrainComps）

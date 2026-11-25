@@ -29,6 +29,11 @@ public:
     void setAmplitudeName(std::string name) { amplitudeName_ = std::move(name); }
 
     virtual std::string kind() const = 0;
+    // 约束计算使用本增量中点和终点的幅值，返回候选节点值。
+    virtual bool isVelocity() const noexcept = 0;
+    virtual double halfVel(double mid, double end, double oldDisp, double dt) const noexcept = 0;
+    virtual double fullVel(double mid, double end, double half, double dt) const noexcept = 0;
+    virtual double endDisp(double end, double disp) const noexcept = 0;
 
 private:
     std::string target_; // 类间联络。原始 INP 目标由 FemModle::resolveNodeTarget() 解析为节点
@@ -46,6 +51,14 @@ class DisplacementBC : public BoundaryCondition {
 public:
     using BoundaryCondition::BoundaryCondition;
     std::string kind() const override { return "DISPLACEMENT"; }
+    bool isVelocity() const noexcept override { return false; }
+    double halfVel(double, double end, double oldDisp, double dt) const noexcept override {
+        return (end - oldDisp) / dt;
+    }
+    double fullVel(double mid, double end, double half, double dt) const noexcept override {
+        return 4.0 * ((end - mid) / dt) - half;
+    }
+    double endDisp(double end, double) const noexcept override { return end; }
 };
 
 // 速度边界条件：*BOUNDARY, TYPE=VELOCITY（显式分析常用）
@@ -53,6 +66,10 @@ class VelocityBC : public BoundaryCondition {
 public:
     using BoundaryCondition::BoundaryCondition;
     std::string kind() const override { return "VELOCITY"; }
+    bool isVelocity() const noexcept override { return true; }
+    double halfVel(double mid, double, double, double) const noexcept override { return mid; }
+    double fullVel(double, double end, double, double) const noexcept override { return end; }
+    double endDisp(double, double disp) const noexcept override { return disp; }
 };
 
 } // namespace DGFEM

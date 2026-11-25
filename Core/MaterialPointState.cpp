@@ -1,8 +1,40 @@
 #include "MaterialPointState.h"
+#include "Material.h"
 
+#include <cassert>
 #include <cmath>
+#include <stdexcept>
+#include <typeinfo>
 
 namespace DGFEM {
+
+std::unique_ptr<MaterialPointState> MaterialPointState::makeTrial() const {
+    if (!material_) throw std::runtime_error("missing integration-point material");
+    auto trial = material_->createPointState();
+    if (!trial || typeid(*trial.get()) != typeid(*this))
+        throw std::runtime_error("material factory returned the wrong trial point type");
+
+    trial->strain_ = strain_;
+    trial->stress_ = stress_;
+    trial->history_ = history_;
+    trial->setOwner(element_, localIndex_);
+    trial->setMaterial(material_);
+    trial->detJ_ = detJ_;
+    trial->naturalCoords_ = naturalCoords_;
+    trial->weight_ = weight_;
+    trial->copyExtra(*this);
+    return trial;
+}
+
+void MaterialPointState::commitTrial(MaterialPointState& trial) noexcept {
+    assert(typeid(trial) == typeid(*this) && trial.bindingMatches(element_, localIndex_) &&
+           trial.material_ == material_);
+    strain_.swap(trial.strain_);
+    stress_.swap(trial.stress_);
+    history_.swap(trial.history_);
+    detJ_ = trial.detJ_;
+    commitExtra(trial);
+}
 
 void MaterialPointState::setStrain(const double* e3) {
     for (int c = 0; c < kNumPlaneComps; ++c) strain_[static_cast<size_t>(c)] = e3[c];
