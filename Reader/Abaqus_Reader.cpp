@@ -19,6 +19,7 @@
 #include "../EngineModle/FEMModel/section/BeamSection.h"
 #include "../EngineModle/FEMModel/section/GasketSection.h"
 #include "../EngineModle/FEMModel/section/SurfaceSection.h"
+#include "../EngineModle/FEMModel/Interaction/Contact/Surface.h"
 #include "../EngineModle/FEMModel/section/EulerianSection.h"
 #include "../EngineModle/FEMModel/tool/Amplitude/Amplitudes.h"
 #include "../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
@@ -105,11 +106,18 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::string t = trim(line);
         if (t.empty() || isCommentLine(t)) continue;
-        if (isKeywordLine(t))
-            records.push_back(parseKeywordLine(t));
-        else if (!records.empty())
+        if (isKeywordLine(t)) {
+            KeywordRecord rec = parseKeywordLine(t);
+            // 给定加速度需要独立的时间积分，遇到此输入时中止模型读取。
+            if (rec.name == "BOUNDARY" && toUpper(rec.option("TYPE")) == "ACCELERATION") {
+                std::cerr << "[Abaqus_Reader] ERROR: *BOUNDARY, TYPE=ACCELERATION is not supported"
+                          << " at line " << lineNumber << " in '" << path << "'\n";
+                return false;
+            }
+            records.push_back(std::move(rec));
+        } else if (!records.empty()) {
             records.back().rawLines.push_back(t);
-        else {
+        } else {
             std::cerr << "[Abaqus_Reader] WARNING: data line before any keyword ignored: " << t << "\n";
             dataBeforeKeyword = true;
             if (firstInvalidLine == 0) firstInvalidLine = lineNumber;
@@ -1515,19 +1523,32 @@ void Abaqus_Reader::handleBulkViscosity(const KeywordRecord& rec, FemModle& mode
         std::cerr << "[Abaqus_Reader] WARNING: *BULK VISCOSITY outside *STEP ignored\n";
         return;
     }
-    double linear = 0.06;
-    double quadratic = 1.2;
+    BulkViscosity viscosity;
     if (!rec.rawLines.empty()) {
-        const auto values = parseNumericRows(rec);
-        if (!values.empty()) linear = values[0];
-        if (values.size() > 1) quadratic = values[1];
+        const std::vector<std::string> fields = splitComma(rec.rawLines.front());
+        double linear = 0.0;
+        double quadratic = 0.0;
+
+        // 给出数据行时，省略的系数取零，保留每列的含义。
+        if (fields.size() > 0 && !fields[0].empty() &&
+            (!parseDouble(fields[0], linear) || !std::isfinite(linear))) {
+            throw std::runtime_error("invalid linear coefficient for *BULK VISCOSITY");
+        }
+        if (fields.size() > 1 && !fields[1].empty() &&
+            (!parseDouble(fields[1], quadratic) || !std::isfinite(quadratic))) {
+            throw std::runtime_error("invalid quadratic coefficient for *BULK VISCOSITY");
+        }
+        viscosity = BulkViscosity(linear, quadratic);
     }
-    model.steps()[static_cast<size_t>(ctx.currentStepIndex)]->setBulkViscosity(
-        std::make_unique<BulkViscosity>(linear, quadratic));
+    Step* step = model.steps()[static_cast<std::size_t>(ctx.currentStepIndex)];
+    step->setBulkViscosity(std::make_unique<BulkViscosity>(viscosity));
 }
 
 void Abaqus_Reader::handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     auto interaction = InteractionFactory::create(rec.name, rec.options, ctx.currentStepIndex, rec.rawLines);
+    if (Surface* surface = dynamic_cast<Surface*>(interaction.get())) {
+        surface->setScope(ctx.currentInstance, ctx.currentPart ? ctx.currentPart->name() : "");
+    }
     if (auto* section = dynamic_cast<ConnectorSection*>(interaction.get())) {
         Part* part = ctx.currentPart;
         if (part && part->isDefinition()) {
@@ -1610,6 +1631,8 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
 }
 
 void Abaqus_Reader::handleCload(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (toUpper(rec.option("OP")) == "NEW")
+        storeLoad(model, ctx, std::make_unique<LoadReset>(rec.name));
     const std::string ampName = rec.option("AMPLITUDE");   // AMPLITUDE= 引用随载荷保存
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
@@ -1623,13 +1646,15 @@ void Abaqus_Reader::handleCload(const KeywordRecord& rec, FemModle& model, Conte
 }
 
 void Abaqus_Reader::handleDload(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (toUpper(rec.option("OP")) == "NEW")
+        storeLoad(model, ctx, std::make_unique<LoadReset>(rec.name));
     const std::string ampName = rec.option("AMPLITUDE");   // AMPLITUDE= 引用随载荷保存
     for (const auto& line : rec.rawLines) {
         const auto f = splitComma(line);
         if (f.size() < 3) continue;
         double mag = 0.0;
         parseDouble(f[2], mag);
-        auto load = std::make_unique<DistributedLoad>(f[0], f[1], mag);
+        auto load = std::make_unique<DistributedLoad>(f[0], toUpper(f[1]), mag, rec.name == "DSLOAD");
         load->setAmplitudeName(ampName);
         storeLoad(model, ctx, std::move(load));
     }
@@ -1846,14 +1871,13 @@ void Abaqus_Reader::handleEndAssembly(const KeywordRecord& rec, FemModle& model,
 }
 
 // ---------------------------------------------------------------------------
-// *INSTANCE（关键字手册 ch09abk19）：NAME 必需。
-//   带 PART=部件名  -> 实例引用已有 Part（几何在 *PART 块内定义）
-//   无 PART=        -> 实例内嵌几何（节点/单元直接写在实例块内），
-//                      此时实例本身充当 Part，后续元素归入其中
+// *INSTANCE 使用 NAME 标识实例，每个实例持有独立的计算 Part。
+//   有 PART= 时从源 Part 复制网格。读取器也兼容无 PART= 时在实例块内定义网格。
+//   实例块内的节点、单元和截面归入该计算 Part，集合按当前实例记录。
 // 数据行（按 Abaqus 2016 手册，均可省略）：
 //   第 1 行: dx, dy, dz                          实例平移量
 //   第 2 行: a1,a2,a3, b1,b2,b3, t               绕轴 b 过点 a 转 t 度
-// 创建实例前校验定位数据，随后由 Instance 将局部坐标变换到装配坐标。
+// 创建实例前校验定位数据，在 *END INSTANCE 时将节点变换到装配坐标。
 // ---------------------------------------------------------------------------
 void Abaqus_Reader::handleInstance(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string name = rec.option("NAME");

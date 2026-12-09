@@ -19,22 +19,22 @@ class Instance;
 
 // Part：有限元模型的组成部分（对应 Abaqus 的 *PART）
 //
-// 三种角色（由 isDefinition()/instance()/model() 区分）：
+// Part 的三种角色由 isDefinition() 和 instance() 区分。
 //   - 源定义 Part：isDefinition() == true，读入 *PART 时承载网格与截面声明
 //   - 实例计算 Part：由 Instance 独占持有，网格/截面从源定义复制并按实例定位
 //   - 模型直属 Part：Assembly 直属几何或无实例的平面 INP，由 FemModle 持有
 //
-// 成员关系（Vector + 指针，双向）：
+// 类间联络。实例网格的所有权沿 FemModle -> Assembly -> Instance -> Part 建立。
+//   Instance -> Part  Instance::part_（独占持有该实例的计算网格）
+//   Part -> Instance  instance_（非拥有回指，源定义和直属网格为空）
+//   Part -> FemModle  model_（非拥有回指，用于登记和替换模型单元视图）
 //   Part -> Element   elementStore_（拥有 unique_ptr）/ elements_（遍历视图）
 //   Part -> Node      nodeStore_（拥有实例/源定义网格的节点）/ declaredNodes_（声明序）、
 //                     nodes_（绑定后的视图，含单元引用到的其它网格节点）
 //   Part -> Section   sectionStore_（本 Part 的截面声明）/ resolvedSections_
 //                     （按声明地址缓存的、绑定给单元的计算副本）
-//   Part -> Instance  instance_（回程指针；源定义 Part 与直属几何为空）
-//   Part -> FemModle  model_（回程指针；登记/替换单元视图、解析材料与集合）
 //   Element -> Part   Element::part()
-//   Node    -> Part   Node::part() / Node::owningPart()
-//   Instance -> Part  Instance::part_（unique_ptr：实例拥有自己的计算 Part）
+//   Node -> Part      Node::part() 返回拓扑归属，内部 owningPart_ 记录存储归属
 //
 // 节点所有权随作用域变化：实例网格和源定义网格的节点在 nodeStore_；
 // 模型与 Assembly 直属节点在 FemModle::nodeStore_，Part 只持有指针。
@@ -50,7 +50,7 @@ public:
     const std::string& name() const { return name_; }
     bool isDefinition() const { return definition_; }
 
-    // ---- 双向绑定：Part <-> FemModle ----
+    // ---- 非拥有回指到模型和实例 ----
     FemModle* model() const { return model_; }
     void setModel(FemModle* m) { model_ = m; }
     const Instance* instance() const { return instance_; }

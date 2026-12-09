@@ -17,11 +17,8 @@ class Assembly;
 // one named occurrence of a Part inside the Assembly.
 //
 // Keyword line: *INSTANCE, NAME=<instance name>, PART=<part name>
-//   - With PART=  : the instance references an existing Part (geometry lives
-//                   in the *PART block) and data lines give its placement.
-//   - Without PART: nodes/elements are embedded directly in the instance
-//                   block; the reader then creates a Part that carries the
-//                   instance name and this Instance points to it.
+//   - With PART=, the reader uses the named source Part as a template and copies its mesh.
+//   - Geometry defined inside the instance block is added to the Instance's own Part.
 //
 // Placement data lines supported by the reader, in this order:
 //   line 1: dx, dy, dz                    translation of the instance
@@ -41,8 +38,8 @@ class Assembly;
 //   Part     -> Instance  Part::instance_（回程指针；源定义 Part 与直属几何为空）
 //   Instance -> SetCollection sets_（实例级集合，查询时优先于计算 Part 继承的同名集合）
 //   Instance -> Node/Element  findNode()/findElement() 按原始 INP 标签查本实例的计算 Part
-//   计算期归属链：Element::part() -> Part::instance() -> Instance -> Assembly
-//   原始标签：sourcePartName_ + Node::externalId() 让源 Part 释放后仍可做限定查询。
+//   实例单元沿 Element::part()、Part::instance()、Instance::assembly() 逐级查询归属。
+//   通过实例名、sourcePartName_ 与 Node::externalId() 可在源 Part 释放后查询节点。
 class Instance {
 public:
     Instance(std::string name, std::unique_ptr<Part> part);

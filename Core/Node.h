@@ -11,6 +11,7 @@ namespace DGFEM {
 class Element;
 class Part;
 class DofManager;
+class FemModle;
 
 // 节点：自持数值 + 拓扑指针的实体对象
 //
@@ -30,7 +31,7 @@ class DofManager;
 //   Node -> Part      part_       当前拓扑归属的 Part（回程指针，绑定/重建时刷新）
 //   Part -> Node      Part::nodeStore_（拥有）/ declaredNodes_、nodes_（指针视图）
 //   FemModle -> Node  FemModle::nodeStore_（拥有模型/Assembly 直属节点）/ nodes_（全模型视图）
-//   Node -> Instance  沿 owningPart_->instance() 追溯；实例网格节点由此定位到 *INSTANCE
+//   Node -> Instance  拓扑绑定后通过 Node::part() 再调用 Part::instance() 查找归属实例
 class Node {
 public:
     static constexpr int kDim = 3;                    // 空间维数
@@ -55,6 +56,16 @@ public:
     static constexpr int kDofIonConcentration = 32;
     static constexpr int kDofSpeciesConcentration = 33;
     static constexpr int kDofField0 = 6; // 兼容旧名称；并非所有多场变量的统一起始位置
+
+    struct DofForce {
+        double internal = 0.0;
+        double external = 0.0;
+        double damping = 0.0;
+    };
+    struct DofMotion {
+        double disp = 0.0;
+        double halfVel = 0.0;
+    };
 
     Node() : Node(0, 0, 0., 0., 0.) {}
     Node(int id, double x, double y, double z = 0.0)
@@ -86,6 +97,10 @@ public:
     double y() const { return xyz_[1]; }
     double z() const { return xyz_[2]; }
     std::vector<double> coords() const;
+    // 装配后的参考坐标保持固定，当前坐标由已提交的平动位移得到。
+    std::array<double, kDim> currentCoords() const {
+        return {xyz_[0] + disp_[0], xyz_[1] + disp_[1], xyz_[2] + disp_[2]};
+    }
     void setCoords(double x, double y, double z = 0.0);
     const std::array<double, kDim>& inputCoordinates() const { return inputCoordinates_; }
     void setInputCoordinates(double x, double y, double z);
@@ -149,7 +164,39 @@ public:
     double  dofAccel(int i) const { return accel_[static_cast<size_t>(i)]; }
     void    setDofAccel(int i, double v) { accel_[static_cast<size_t>(i)] = v; }
 
-    // ---- 双向绑定：Node -> Element（反向邻接）----
+    // 每个机械自由度的显式更新。结果用于试算，验收后才写回节点。
+    static double accelFromVel(double oldVel, double newVel, double dt) noexcept;
+    static double advanceVel(double velocity, double acceleration, double dt) noexcept;
+    static double advanceDisp(double disp, double halfVel, double dt) noexcept;
+    void updateHalfVel(double halfDt);
+    void setHalfVel(int comp, double vel);
+    void updateDisp(double dt, bool nlgeom);
+    void setMechDisp(int comp, double disp);
+
+    // 已接受状态的机械装配结果。槽位 0..2 是集中质量与力，
+    // 槽位 3..5 是集中转动惯量与力矩。阻尼项在运动方程右端被扣除。
+    double dofMass(int i) const { return activeMechDof(i) ? mass_[i] : 0.0; }
+    double dofIntForce(int i) const { return activeMechDof(i) ? intForces_[i] : 0.0; }
+    double dofExtForce(int i) const { return activeMechDof(i) ? extForces_[i] : 0.0; }
+    double dofDampForce(int i) const { return activeMechDof(i) ? dampForces_[i] : 0.0; }
+    double dofForce(int i) const { return activeMechDof(i) ? forces_[i] : 0.0; }
+    void clearForce() noexcept;
+    // 累加单元分配到此自由度的平动质量或转动惯量。
+    void addDofMass(int component, double value);
+    void addIntForce(int comp, double force);
+    void addExtForce(int comp, double force);
+    void addDampForce(int comp, double force);
+    DofForce dofForces(int comp) const noexcept {
+        return {dofIntForce(comp), dofExtForce(comp), dofDampForce(comp)};
+    }
+    void setDofForces(int comp, const DofForce& force) noexcept;
+    // 单元直接读取节点当前位移和半步速度。
+    DofMotion Motion(int comp) const noexcept {
+        return {dof(comp), dofVelHalf(comp)};
+    }
+    double forceAccel(int comp) const;
+
+    // ---- 反向邻接到引用本节点的单元 ----
     const std::vector<Element*>& elements() const { return elements_; }
     int  numElements() const { return static_cast<int>(elements_.size()); }
     void addElement(Element* e);       // 去重
@@ -157,13 +204,18 @@ public:
     void clearElements() { elements_.clear(); }
     bool isConnectedTo(const Element* e) const;
 
-    // ---- 双向绑定：Node -> Part ----
+    // ---- 节点拓扑归属，实例节点可继续回查 Instance ----
     Part* part() const { return part_; }
     void  setPart(Part* p) { part_ = p; }
 
 private:
+    using Mass = std::array<double, kNDof>;
+    bool activeMechDof(int i) const noexcept { return i >= 0 && i < kNDof && activeDofs_[i]; }
     friend class DofManager;
+    friend class FemModle;
     friend class Part;
+    void swapMass(Mass& mass) noexcept { mass_.swap(mass); }
+    void sumForce(int comp) noexcept;
     void setGlobalDof(int component, int globalDof) noexcept {
         const auto index = static_cast<std::size_t>(component);
         globalDofs_[index] = globalDof;
@@ -188,6 +240,11 @@ private:
     // 交错半步速度 v^(n+1/2)：显式内力、接触和当前构形推进使用
     std::vector<double> velHalf_ = std::vector<double>(kMaxDof, 0.0);
     std::vector<double> accel_ = std::vector<double>(kMaxDof, 0.0);
+    Mass mass_{};
+    std::array<double, kNDof> intForces_{};  // 内力
+    std::array<double, kNDof> extForces_{};  // 外力
+    std::array<double, kNDof> dampForces_{}; // 阻尼力
+    std::array<double, kNDof> forces_{};     // 合力：外力 - 内力 - 阻尼力
 
     // 类间联络。以下指针均为非拥有引用，拓扑重建时刷新 part_ 和 elements_。
     Part* owningPart_ = nullptr;           // 持有本节点内存的 Part，由 Part::ownNode() 设置

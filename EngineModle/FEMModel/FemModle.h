@@ -32,15 +32,23 @@
 
 namespace DGFEM {
 
+// 已提交的模型能量，外功及阻尼功在当前分析步内累计。
+struct ModelEnergy {
+    double kinetic;
+    std::optional<double> internal;
+    double externalWork;
+    double dampingWork;
+    std::optional<double> balanceError;
+};
+
 // Abaqus 风格有限元模型容器（数据与流程合一）。
 //
 // 装配所有权：FemModle -> Assembly -> Instance -> Part -> {Node, Element, Section}
 //   - Element（含积分点 MaterialPointState）由 Part 拥有；
 //   - 实例网格与源定义网格的 Node 由各自 Part 拥有；
 //   - 模型/Assembly 直属 Node 由 FemModle::nodeStore_ 拥有；
-//   - Material 全模型唯一，由 materials_ 按名称拥有；Section 只存非拥有指针。
-// 模型拥有材料，Part 持有计算截面；Section 通过所属作用域的 ELSET 关联单元。
-// 所有权用 unique_ptr 持有；指针向量为遍历视图；各对象间回程指针表达双向关系。
+//   - 材料由 materials_ 按名称持有，Part 持有计算截面并通过对应作用域的 ELSET 关联单元。
+// 直属 Part 由模型持有。Part::model() 回查模型，实例 Part 另有 Part::instance() 回查实例。
 // 全模型视图：parts_ / nodes_ / elementPtrs_ 汇总直属几何与实例网格，仅供遍历。
 class FemModle {
 public:
@@ -62,6 +70,34 @@ public:
     void run();
     // 拓扑绑定后显式调用。布局不完整时报告错误并保留未编号状态。
     const DofManager& buildDofManager();
+    void assembleMass();
+    // 基于已提交状态，应用当前分析步的初始边界条件。
+    void initModelState(const Step& step);
+    // 步初读取已提交节点状态。推进后读取节点试算状态，验收后提交。
+    void getForce(const Step& step, TimeControl* clock);
+    void getExtForce(const Step& step, TimeControl* clock);
+    void calcAccel();
+    // 由首个半步的给定运动反算受约束自由度的步初加速度。
+    void initAccelBC(const TimeControl* clock);
+    // Box 6.1 第 5 步。按时钟增量更新所有计算节点的半步速度。
+    void updataHalfVel(const TimeControl* clock);
+    // Box 6.1 第 6 步。把本步约束施加到节点的半步速度。
+    void applyHalfVBC(const TimeControl* clock, const Step& step);
+    // Box 6.1 第 7 步。用施加约束后的半步速度推进位移。
+    void updataDisp(const TimeControl* clock);
+    // 在写入步末速度前，由相邻整点速度更新受约束自由度的加速度。
+    void applyAccelBC(const TimeControl* clock);
+    void updataVel(const TimeControl* clock);
+    ModelEnergy checkEnergy();
+    void calcTrialAccel(std::vector<double>& accel) const;
+    void commitPoints();
+    // 下标从 0 开始，与求解器的全局自由度向量一致。
+    const BoundaryCondition* nodeBC(std::size_t index) const noexcept;
+    double bcValue(const BoundaryCondition& bc, double time, const TimeControl& clock);
+    const std::optional<ModelEnergy>& energy() const noexcept { return stepEnergy_.current; }
+    ModelEnergy calcEnergy(const std::vector<double>& vel, double extWork,
+                           double dampWork, bool bcWork) const;
+    void setEnergy(const ModelEnergy& energy, bool bcWork) noexcept;
     const DofManager& dofManager() const noexcept { return dofManager_; }
 
     OutputManager& output() { return output_; }
@@ -152,8 +188,8 @@ public:
     const Assembly& assembly() const { return *assembly_; }
     Step& addStep(Step step);
     const std::vector<Step*>& steps() const { return steps_; }
-    TimeControl& timeControl() { return timeControl_; }
-    const TimeControl& timeControl() const { return timeControl_; }
+    TimeControl& timeControl() { return *timeControl_; }
+    const TimeControl& timeControl() const { return *timeControl_; }
 
     // ---------------- 装配接口 ----------------
     void buildTopology();
@@ -212,16 +248,68 @@ private:
     std::vector<std::unique_ptr<Amplitude>> amplitudeStore_;
     std::unordered_map<std::string, Amplitude*> amplitudeByName_; // 幅值名到模型持有的 Amplitude，供边界和载荷查询
     std::vector<std::unique_ptr<BoundaryCondition>> bcs_;
+    std::vector<const BoundaryCondition*> stepBCs_;
+    const Step* bcStep_ = nullptr; // 当前约束表对应的分析步
     std::vector<std::unique_ptr<Load>> loads_;
+    struct LoadFace {
+        const Element* elem;
+        std::string face;
+    };
+    struct BoundLoad {
+        double magnitude = 0.0;
+        const Amplitude* amp = nullptr;
+        std::optional<double> endTime; // 已继承的步时间幅值在声明步末保持
+        int comp = 0;
+        std::vector<Node*> nodes;
+        const DistributedLoad* dist = nullptr;
+        std::vector<LoadFace> faces;
+    };
+    const Step* loadStep_ = nullptr;
+    std::vector<BoundLoad> boundLoads_;
+    void bindExtLoads(const Step& step);
+    std::vector<const Element*> loadElements(const std::string& target, const Step* scope,
+                                             const Instance* instance = nullptr) const;
+    std::vector<LoadFace> loadFaces(const std::string& target, const Step* scope) const;
     std::vector<std::unique_ptr<AbaqusDataBlock>> dataBlocks_;
     std::vector<std::unique_ptr<OutputFilter>> outputFilters_;
     std::vector<std::unique_ptr<MassScaling>> massScalings_;
     std::vector<std::unique_ptr<InteractionObject>> interactions_;
 
     // ---- Step 与分析时间 ----
+    std::unique_ptr<TimeControl> timeControl_ = std::make_unique<TimeControl>(); // Step 借用同一时钟
     std::vector<std::unique_ptr<Step>> stepStore_; // 模型持有分析步，每个 Step 回指同一 Assembly
     std::vector<Step*> steps_;                    // 非拥有视图，按 INP 顺序访问分析步
-    TimeControl timeControl_;
+
+    struct StepEnergy {
+        std::optional<ModelEnergy> current;  // 最近一次已验收的能量和累计功
+        double startKinetic = 0.0;           // 步初动能，用于计算动能变化
+        std::optional<double> startInternal; // 步初内能，用于计算内能变化
+        bool hasBCWork = false;              // 本步已有给定运动，计算平衡时需计入反力功
+    };
+    StepEnergy stepEnergy_;
+    // 位移推进前的自由度状态，用于比较本增量两端的运动与力。
+    struct DofStart {
+        double disp;
+        double vel;
+        double ext;
+        double damp;
+    };
+    std::vector<DofStart> dofStart_;
+    std::optional<double> incrIntStart_; // 本增量起点装配得到的内能
+    // 本增量内能与待提交的积分点。力和运动量由节点暂存。
+    struct ForceTrial {
+        std::optional<double> internalEnergy;
+        std::vector<std::unique_ptr<MaterialPointState>> points;
+    };
+    ForceTrial forceTrial_;
+    std::vector<const BoundaryCondition*> nodeBCs(const Step& step) const;
+    double halfBCVel(const BoundaryCondition& bc, double disp, double midTime,
+                     double endTime, double dt, const TimeControl& clock);
+    // 根据已施加的运动边界条件求该自由度的步末整点速度。
+    double fullBCVel(const BoundaryCondition& bc, const Node& node, int comp,
+                     const TimeControl& clock);
+    void saveIncrState();
+    double calcKinetic(const std::vector<double>* vel) const;
 
     // ---- 运行状态与输出 ----
     DofManager dofManager_;

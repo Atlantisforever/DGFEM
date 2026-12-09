@@ -15,6 +15,16 @@ public:
     double transverseShearStrain() const { return transverseShearStrain_; }
     void setTransverseShearStrain(double value) { transverseShearStrain_ = value; }
 
+protected:
+    void copyExtra(const MaterialPointState& point) noexcept override {
+        const auto& gasket = static_cast<const GasketMaterialPointState&>(point);
+        closure_ = gasket.closure_;
+        membraneStrain_ = gasket.membraneStrain_;
+        transverseShearStrain_ = gasket.transverseShearStrain_;
+    }
+
+    void commitExtra(MaterialPointState& trial) noexcept override { copyExtra(trial); }
+
 private:
     double closure_ = 0.0;
     double membraneStrain_ = 0.0;

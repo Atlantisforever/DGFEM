@@ -12,17 +12,34 @@ public:
     TimeControl(double totalTime, double dt, double outputInterval);
 
     double totalTime() const { return totalTime_; }
-    double currentTime() const { return time_; }
+    double prevTime() const { return prevTime_; }         // t^n
+    double currentTime() const { return time_; }          // t^(n+1)
+    double prevHalfTime() const { return prevHalfTime_; } // t^(n-1/2)，首增量前为步初时刻
+    double halfTime() const { return halfTime_; }         // t^(n+1/2)
     double dt() const { return dt_; }
+    double nextDt() const; // 将下一增量截断到当前分析步终点。
+    double prevDt() const { return prevDt_; } // 上一次实际增量 Δt^(n-1/2)
+    double usedDt() const { return usedDt_; } // 本次实际增量 Δt^(n+1/2)
+    double halfDt() const { return 0.5 * usedDt_; } // 本次实际增量的一半
+    // 式 (6.2.1)：Δt^n = t^(n+1/2) - t^(n-1/2) = halfTime() - prevHalfTime()。
+    // 有上一增量时，等价于 (prevDt() + usedDt()) / 2。
+    // 首个增量从 t^0 起算，prevDt() 为 0，此时 centerDt() = halfDt()。
+    double centerDt() const { return 0.5 * prevDt_ + halfDt(); }
     double outputInterval() const { return outputInterval_; }
     int stepCount() const { return stepCount_; }
+    double analysisTime() const { return stepStartTime_ + time_; }
+    double stepStart() const { return stepStartTime_; }
+    double analysisEnd() const { return analysisEnd_; }
+    void setAnalysisEnd(double duration) { analysisEnd_ = duration; }
 
+    void beginStep(double totalTime, double stepStartTime);
     void setTotalTime(double t) { totalTime_ = t; }
     void setDt(double dt) { dt_ = dt; }
     void setOutputInterval(double interval) { outputInterval_ = interval; }
 
-    // 推进一个时间步，返回是否到达终止时间
-    bool advance();
+    // 按 dt 更新分析步内的半步时刻和整步时刻。
+    void updateTime();
+    void upCounter();
     // 当前步是否需要输出（按输出时间间隔判定）
     bool shouldOutput() const;
     void markOutput() { lastOutputTime_ = time_; }
@@ -31,8 +48,15 @@ public:
 
 private:
     double totalTime_ = 0.0;
+    double stepStartTime_ = 0.0; // 当前分析步在整个分析中的起始时刻
+    double analysisEnd_ = 0.0;   // 全部分析步的计划总时长
+    double prevTime_ = 0.0;
     double time_ = 0.0;
-    double dt_ = 0.0;
+    double prevHalfTime_ = 0.0;
+    double halfTime_ = 0.0; // 最近一次增量的步内半步时刻
+    double dt_ = 0.0;     // 下一次推进采用的增量
+    double prevDt_ = 0.0;
+    double usedDt_ = 0.0; // 最近一次推进实际使用的增量
     double outputInterval_ = 0.0;
     double lastOutputTime_ = 0.0;
     int stepCount_ = 0;

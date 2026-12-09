@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <array>
+#include <optional>
 #include <map>
 #include <utility>
 #include <vector>
@@ -59,6 +60,15 @@ public:
     // 多态工厂：创建与本材料匹配的积分点状态
     // （默认返回基类状态；弹性/塑性等派生材料重载返回各自的积分点状态子类）
     virtual std::unique_ptr<MaterialPointState> createPointState() const;
+
+    // 从试算点读取本步应变，在同一试算点写入应力与历史。
+    // 如支持能量核算，返回单位积分测度的储能与内部耗散之和。
+    virtual std::optional<double> evalPoint(const MaterialPointState& committed,
+                                           MaterialPointState& trial, double increment) const;
+    // 初始力评估从已提交状态读取内能密度，供能量平衡使用。
+    virtual std::optional<double> initEnergyDens(const MaterialPointState&) const {
+        return std::nullopt;
+    }
 
 protected:
     // ---- 全部数据（任何派生材料类不再持有数据成员）----

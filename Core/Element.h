@@ -14,6 +14,9 @@ class Node;
 class Part;
 class Section;
 class Material;
+class TimeControl;
+class Step;
+class DistributedLoad;
 
 struct ElementNodeCount {
     int minimum;
@@ -39,14 +42,15 @@ ElementNodeCount connectivityNodeCount(const std::string& type);
 //     allocateIntegrationPoints 统一分配，派生类只补充几何/积分信息
 //   - 关联：part_/section_（回程/弱引用）
 //
-// 成员关系（下列关联指针均非拥有；integrationPoints_ 例外，由本类负责释放）：
+// 类间联络。单元的拓扑与截面引用是非拥有指针，积分点由单元释放。
 //   Part -> Element    Part::elementStore_（unique_ptr 拥有）/ elements_（遍历视图）
 //   FemModle -> Element FemModle::elementPtrs_（全模型视图，registerElement 登记）
 //   Element -> Part    part_（所属计算 Part，addElement 时设置）
 //   Element -> Node    nodeIds_（模型节点号，读取期）/ nodes_（buildTopology 绑定的指针）
 //   Node -> Element    Node::elements_（反向邻接，buildTopology 填充）
-//   Element -> Section section_（指向所属 Part 的 resolvedSections_ 计算副本，不跨 Part 共享）
-//   Element 归属链       Element -> Part -> Instance -> Assembly
+//   Element -> Section section_（指向本 Part 持有的本地截面或计算副本）
+//   实例单元沿 Element::part()、Part::instance()、Instance::assembly() 逐级查询归属。
+//   Assembly 直属单元的 Part 没有实例，连接器的各端点可分别查询自己的归属实例。
 //
 // 本类拥有裸指针资源，禁止拷贝；经 Part::elementStore_（unique_ptr）持有。
 class Element {
@@ -96,7 +100,7 @@ public:
     bool connectorGroundAtFirstEnd() const { return connectorGroundAtFirstEnd_; }
     void setConnectorGroundAtFirstEnd(bool value) { connectorGroundAtFirstEnd_ = value; }
 
-    // ---- 双向绑定：Element <-> Part ----
+    // ---- 回指持有本单元的 Part，可经该 Part 查询所属实例 ----
     Part* part() const { return part_; }
     void setPart(Part* p) { part_ = p; }
 
@@ -149,6 +153,16 @@ public:
     // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
 
+    // 校验单元状态，计算并装配节点平动质量和转动惯量。
+    void ComputeMass() const;
+    // 派生单元按自身的集中规则返回局部质量，顺序与 layout 一致。
+    virtual std::vector<double> explicitMass(const ElementDofLayout& layout,
+                                             const Material* material) const;
+    virtual double getTimeInc() const;
+    virtual void getIntForce(const Step& step, TimeControl* clock) const;
+    virtual void getExtForce(const DistributedLoad& load, const std::string& face,
+                             double magnitude, bool nlgeom) const;
+
 protected:
     // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成
     // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
@@ -176,10 +190,6 @@ protected:
     Part* part_ = nullptr;                            // 非拥有回指，通向持有本单元的 Part 及其 Instance
     const Section* section_ = nullptr;                // 非拥有引用，访问所属 Part 的计算截面及模型材料
     std::vector<MaterialPointState*> integrationPoints_; // 单元持有积分点，由 clearIntegrationPoints() 逐个释放
-
-    // NOTE: Future data members are to be added HERE in this top-level base class,
-    // kept clearly separated in the section above;
-    // derived classes must stay free of data members.
 };
 
 // 工厂：由 Abaqus 单元类型字符串（大小写不敏感）创建具体单元对象。
@@ -189,5 +199,3 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
                                              const std::vector<int>& nodeIds);
 
 } // namespace DGFEM
-
-

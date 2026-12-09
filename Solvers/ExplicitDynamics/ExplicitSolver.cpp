@@ -1,20 +1,205 @@
 #include "ExplicitSolver.h"
+
+#include "../../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../../EngineModle/FEMModel/FemModle.h"
-#include <iostream>
+
+#include <cmath>
+#include <stdexcept>
 
 namespace DGFEM {
+namespace {
+
+using Vector = std::vector<double>;
+
+template<class Work>
+void forNodeDof(const FemModle& model, Work work) {
+    for (Node* node : model.nodes()) {
+        for (int comp = 0; comp < Node::kNDof; ++comp) {
+            const int eq = node->globalDof(comp);
+            if (eq > 0) work(*node, comp, static_cast<std::size_t>(eq - 1));
+        }
+    }
+}
+
+// 增量起点的数据用于计算功，验收失败时恢复节点状态。
+struct NodeStart {
+    Node::DofMotion motion;
+    Node::DofForce force;
+};
+
+class IncrNodes {
+public:
+    IncrNodes(const FemModle& model, std::size_t size) : model_(model), start_(size) {}
+
+    void save() {
+        forNodeDof(model_, [&](const Node& node, int comp, std::size_t i) {
+            start_[i] = {node.Motion(comp), node.dofForces(comp)};
+        });
+        pending_ = true;
+    }
+
+    const NodeStart& operator[](std::size_t i) const noexcept { return start_[i]; }
+    void accept() noexcept { pending_ = false; }
+
+    ~IncrNodes() {
+        if (!pending_) return;
+        forNodeDof(model_, [&](Node& node, int comp, std::size_t i) {
+            const NodeStart& old = start_[i];
+            node.setDof(comp, old.motion.disp);
+            node.setDofVelHalf(comp, old.motion.halfVel);
+            node.setDofForces(comp, old.force);
+        });
+    }
+
+private:
+    const FemModle& model_;
+    std::vector<NodeStart> start_;
+    bool pending_ = false;
+};
+
+void requireFinite(const Vector& values, const char* label) {
+    for (double value : values)
+        if (!std::isfinite(value)) throw std::runtime_error(std::string("non-finite ") + label);
+}
+
+void applyHalfBC(FemModle& model, const TimeControl& clock, Vector& halfVel) {
+    const double dt = clock.usedDt();
+    const double end = clock.currentTime();
+    forNodeDof(model, [&](const Node& node, int comp, std::size_t i) {
+        if (const BoundaryCondition* bc = model.nodeBC(i)) {
+            const double mid = bc->isVelocity() ? model.bcValue(*bc, clock.halfTime(), clock) : 0.0;
+            const double final = bc->isVelocity() ? 0.0 : model.bcValue(*bc, end, clock);
+            halfVel[i] = bc->halfVel(mid, final, node.dof(comp), dt);
+        }
+    });
+    requireFinite(halfVel, "half-step velocity");
+}
+
+void stageMotion(FemModle& model, const TimeControl& clock, Vector& disp, const Vector& halfVel) {
+    forNodeDof(model, [&](Node& node, int comp, std::size_t i) {
+        if (const BoundaryCondition* bc = model.nodeBC(i); bc && !bc->isVelocity()) {
+            const double value = model.bcValue(*bc, clock.currentTime(), clock);
+            disp[i] = bc->endDisp(value, disp[i]);
+        }
+        node.setMechDisp(comp, disp[i]);
+        node.setHalfVel(comp, halfVel[i]);
+    });
+    requireFinite(disp, "updated displacement");
+}
+
+void applyFullBC(FemModle& model, const TimeControl& clock,
+                 const Vector& disp, const Vector& halfVel, Vector& vel, Vector& accel) {
+    const double dt = clock.usedDt();
+    const double end = clock.currentTime();
+    forNodeDof(model, [&](const Node& node, int comp, std::size_t i) {
+        if (const BoundaryCondition* bc = model.nodeBC(i)) {
+            const double mid = bc->isVelocity() ? 0.0 : model.bcValue(*bc, clock.halfTime(), clock);
+            const double final = bc->isVelocity() ? model.bcValue(*bc, end, clock) : disp[i];
+            vel[i] = bc->fullVel(mid, final, halfVel[i], dt);
+            accel[i] = Node::accelFromVel(node.dofVel(comp), vel[i], dt);
+        }
+    });
+    requireFinite(vel, "updated velocity");
+    requireFinite(accel, "updated acceleration");
+}
+
+void commitState(FemModle& model, const Vector& vel, const Vector& accel) {
+    forNodeDof(model, [&](Node& node, int comp, std::size_t i) {
+        node.setDofVel(comp, vel[i]);
+        node.setDofAccel(comp, accel[i]);
+    });
+}
+
+} // namespace
 
 std::string ExplicitSolver::name() const {
     return "ExplicitSolver";
 }
 
+void ExplicitSolver::updateNodeVel(const FemModle& model, Vector& velocity, const Vector& acceleration,
+                                   double halfIncrement) {
+    if (velocity.size() != acceleration.size())
+        throw std::runtime_error("velocity and acceleration vector sizes differ");
+    forNodeDof(model, [&](const Node&, int, std::size_t i) {
+        velocity[i] = Node::advanceVel(velocity[i], acceleration[i], halfIncrement);
+    });
+}
+
+void ExplicitSolver::updateNodeDisp(const Step& step, const FemModle& model,
+                                    const Vector& halfVelocity, double dt,
+                                    Vector& displacement) const {
+    if (displacement.size() != model.dofManager().numDofs() || halfVelocity.size() != displacement.size())
+        throw std::runtime_error("displacement and half-step velocity must match the global DOF layout");
+    forNodeDof(model, [&](const Node&, int component, std::size_t i) {
+        if (step.nlgeom() && component >= Node::kDofRx && halfVelocity[i] != 0.0)
+            throw std::runtime_error("finite rotations require a configuration update implementation");
+        displacement[i] = Node::advanceDisp(displacement[i], halfVelocity[i], dt);
+    });
+}
+
 void ExplicitSolver::solve(FemModle& model, Step& step) {
-    // 阶段三实现中心差分交错时间层推进
-    // 时间控制已与 Step 关联：时长来自 step.timePeriod()，推进经 TimeControl
-    std::cout << "[ExplicitSolver] stub: central-difference time integration "
-                 "will be implemented in stage (step '" << step.name() << "')\n";
+    lastIncrInfo_.reset();
+    bool finished = false;
+
+    TimeControl* clock = step.timeControl();
+    const DofManager& dofs = model.dofManager();
+    if (!clock || !std::isfinite(clock->totalTime()) || clock->totalTime() <= 0.0 ||
+        clock->currentTime() != 0.0 || clock->dt() != 0.0 || !std::isfinite(clock->analysisTime())) {
+        throw std::runtime_error("explicit step requires an initialized clock and a positive finite duration");
+    }
+    if (!dofs.ready() || dofs.numDofs() == 0) {
+        throw std::runtime_error("explicit step requires an active DOF layout");
+    }
+    if (!step.massScalings().empty() || !model.massScalings().empty()) {
+        throw std::runtime_error("explicit mass scaling is not implemented");
+    }
+
+    // Box 6.1 第 1 步。初始化本分析步的模型状态，并装配质量。
+    model.initModelState(step);
+    model.assembleMass();
+
+    // 第 2 步。装配步初力，写入节点与首个稳定增量。
+    model.getForce(step, clock);
+
+    // 第 3 步。节点用已装配的力与质量计算初始加速度。
+    model.calcAccel();
+    model.initAccelBC(clock);
+    do {
+        clock->updateTime();
+
+        model.updataHalfVel(clock);
+
+        model.applyHalfVBC(clock, step);
+
+        model.updataDisp(clock);
+        //增加网格自适应算法功能
+
+        model.getForce(step, clock);
+        model.calcAccel();
+        model.applyAccelBC(clock);
+
+        // 第 10 步。更新整步速度。
+        model.updataVel(clock);
+
+        // 第 11 步。检查本增量能量平衡。
+        const ModelEnergy energy = model.checkEnergy();
+
+        // 第 12 步。递增增量计数。
+        clock->upCounter();
+        lastIncrInfo_ = IncrInfo{clock->currentTime(), clock->usedDt()};
+
+        // 第 13 步。处理输出，未到分析步终点则回到第 4 步。
+        finished = clock->currentTime() >= clock->totalTime();
+        const int frequency = step.outputFrequency();
+        const bool timeFrame = clock->shouldOutput();
+        if (timeFrame || (frequency > 0 && clock->stepCount() % frequency == 0) ||
+            (finished && (frequency > 0 || clock->outputInterval() > 0.0))) {
+            if (timeFrame) {
+                clock->markOutput();
+            }
+            frameReady(model, step, energy);
+        }
+    } while (!finished);
 }
 
 } // namespace DGFEM
-
-
