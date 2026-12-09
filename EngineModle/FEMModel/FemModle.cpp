@@ -52,13 +52,13 @@ void initializeElementState(Element& element) {
 }
 
 void validateNodalThicknessAtIntegrationPoints(const Element& element) {
-    const ShellElement* shellElement = dynamic_cast<const ShellElement*>(&element);
+    const ShellElement* shellElem = dynamic_cast<const ShellElement*>(&element);
     const ShellSection* section = dynamic_cast<const ShellSection*>(element.section());
-    if (!shellElement || !section || !section->usesNodalThickness()) return;
+    if (!shellElem || !section || !section->usesNodalThickness()) return;
 
-    for (int g = 0; g < shellElement->numIntegrationPoints(); ++g) {
+    for (int g = 0; g < shellElem->numIntegrationPoints(); ++g) {
         try {
-            (void)shellElement->layerThicknessesAtIntegrationPoint(g);
+            (void)shellElem->layerThicknessesAtIntegrationPoint(g);
         } catch (const std::exception& error) {
             throw std::runtime_error(
                 "invalid NODAL THICKNESS at element " + std::to_string(element.getId()) +
@@ -177,7 +177,6 @@ void FemModle::run() {
             step->solver()->solve(*this, *step);
             startTime += step->timePeriod();
         } catch (const std::exception& error) {
-            forceTrial_ = {};
             throw std::runtime_error("Step '" + step->name() + "': " + error.what());
         }
     }
@@ -188,16 +187,25 @@ const DofManager& FemModle::buildDofManager() {
     bcStep_ = nullptr;
     loadStep_ = nullptr;
     boundLoads_.clear();
-    forceTrial_ = {};
     dofManager_.build(*this);
     return dofManager_;
 }
 
 void FemModle::assembleMass() {
+    // 质量组装依赖已建立的自由度布局。
     if (!dofManager_.ready()) throw std::runtime_error("mass assembly requires a DOF layout");
+    // 显式力学质量组装仅处理平动和转动分量，遇到温度等非力学分量即报错。
     for (std::size_t i = 0; i < dofManager_.numDofs(); ++i) {
-        if (dofManager_.nodeDof(static_cast<int>(i + 1))->component >= Node::kNDof)
+        int eq;   // 全局方程号，从 1 开始
+        int comp; // 节点内部自由度槽位，从 0 开始
+        const DofManager::NodeDof* dof; // 该方程对应的节点及分量
+
+        eq = static_cast<int>(i + 1);
+        dof = dofManager_.nodeDof(eq);
+        comp = dof->component;
+        if (comp >= Node::kNDof) {
             throw std::runtime_error("explicit mechanics received a non-mechanical DOF");
+        }
     }
 
     // 每次装配从零开始。若有单元失败，恢复原有节点质量和转动惯量。
@@ -237,7 +245,7 @@ void FemModle::getForce(const Step& step, TimeControl* clock) {
         }
     }
 
-    if (!std::isfinite(critDt))
+    if (!std::isfinite(critDt) || critDt <= 0.)
         throw std::runtime_error("no element supplied a finite critical time increment");
 
     clock->setDt(critDt);
@@ -550,7 +558,6 @@ double FemModle::fullBCVel(const BoundaryCondition& bc, const Node& node, int co
 // ---------------- 增量状态与能量核算 ----------------
 
 void FemModle::saveIncrState() {
-    incrIntStart_ = forceTrial_.internalEnergy;
     dofStart_.resize(dofManager_.numDofs());
     for (std::size_t i = 0; i < dofStart_.size(); ++i) {
         const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
@@ -568,7 +575,8 @@ ModelEnergy FemModle::checkEnergy() {
     }
 
     const bool firstIncr = !stepEnergy_.current;
-    double initKinetic = 0.0;
+    // initKE 记录分析步开始时的动能，用于能量核算。
+    double initKE = 0.0;
     Vector vel(size);
     double extWork = 0.0;
     double dampWork = 0.0;
@@ -579,7 +587,7 @@ ModelEnergy FemModle::checkEnergy() {
         const int comp = dof.component;
         const DofStart& old = dofStart_[i];
         if (firstIncr) {
-            initKinetic += 0.5 * node.dofMass(comp) * old.vel * old.vel;
+            initKE += 0.5 * node.dofMass(comp) * old.vel * old.vel;
         }
         const double delta = node.dof(comp) - old.disp;
         vel[i] = node.dofVel(comp);
@@ -588,24 +596,15 @@ ModelEnergy FemModle::checkEnergy() {
         bcWork = bcWork || (delta != 0.0 && nodeBC(i));
     }
     if (firstIncr) {
-        if (!std::isfinite(initKinetic)) throw std::runtime_error("non-finite initial kinetic energy");
-        stepEnergy_ = {ModelEnergy{initKinetic, incrIntStart_, 0.0, 0.0, {}},
-                       initKinetic, incrIntStart_, false};
+        if (!std::isfinite(initKE)) throw std::runtime_error("non-finite initial kinetic energy");
+        stepEnergy_ = {ModelEnergy{initKE, std::nullopt, 0.0, 0.0, {}},
+                       initKE, std::nullopt, false};
     }
     const ModelEnergy energy = calcEnergy(vel, extWork, dampWork, bcWork);
     setEnergy(energy, bcWork);
     dofStart_.clear();
     return energy;
 }
-
-void FemModle::commitPoints() {
-    for (const std::unique_ptr<MaterialPointState>& trial : forceTrial_.points) {
-        MaterialPointState* point = trial->element()->integrationPoint(trial->localIndex());
-        point->commitTrial(*trial);
-    }
-    forceTrial_.points.clear();
-}
-
 
 std::vector<const BoundaryCondition*> FemModle::nodeBCs(const Step& step) const {
     // 模型约束先登记，本步约束随后覆盖同一自由度。
@@ -685,7 +684,6 @@ void FemModle::initModelState(const Step& step) {
     bcStep_ = &step;
     stepEnergy_ = {};
     dofStart_.clear();
-    incrIntStart_.reset();
 }
 
 const BoundaryCondition* FemModle::nodeBC(std::size_t index) const noexcept {
@@ -712,7 +710,8 @@ double FemModle::calcKinetic(const std::vector<double>* vel) const {
 ModelEnergy FemModle::calcEnergy(const std::vector<double>& vel, double extWork,
                                 double dampWork, bool bcWork) const {
     const ModelEnergy& old = stepEnergy_.current.value();
-    ModelEnergy next{calcKinetic(&vel), forceTrial_.internalEnergy, old.externalWork + extWork,
+    // 当前单元尚未汇总材料内能，内能项保留为未知。
+    ModelEnergy next{calcKinetic(&vel), std::nullopt, old.externalWork + extWork,
                     old.dampingWork + dampWork, {}};
     if (!std::isfinite(next.externalWork) || !std::isfinite(next.dampingWork))
         throw std::runtime_error("non-finite work increment");
@@ -1033,7 +1032,7 @@ std::vector<const Node*> FemModle::resolveNodeSet(const NodeSet& set) const {
 
 std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, const Step* step) const {
     std::string label = Abaqus_Reader::trim(target);
-    const bool assemblyQualified = Abaqus_Reader::stripQualifier(label, assembly().name());
+    const bool asmScope = Abaqus_Reader::stripQualifier(label, assembly().name());
     const std::size_t separator = Abaqus_Reader::labelSeparator(label);
     const Instance* instance = nullptr;
     if (separator != std::string::npos) {
@@ -1048,7 +1047,7 @@ std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, 
     const std::from_chars_result parsed = std::from_chars(first, last, id);
     if (parsed.ec == std::errc{} && parsed.ptr == last) {
         const Part* geometry = assembly().geometryPart();
-        const bool assembled = assemblyQualified || !assembly().name().empty() || !assembly().instances().empty();
+        const bool assembled = asmScope || !assembly().name().empty() || !assembly().instances().empty();
         const Node* node = nullptr;
         if (instance) {
             node = instance->findNode(id);
@@ -1061,11 +1060,11 @@ std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, 
     } else if (instance) {
         if (const NodeSet* set = instance->findNodeSet(label)) return resolveNodeSet(*set);
     } else {
-        if (!assemblyQualified && step) {
+        if (!asmScope && step) {
             if (const NodeSet* set = step->sets().findNodeSet(label)) return resolveNodeSet(*set);
         }
         if (const NodeSet* set = assembly().sets().findNodeSet(label)) return resolveNodeSet(*set);
-        if (!assemblyQualified) {
+        if (!asmScope) {
             if (const NodeSet* set = sets_.findNodeSet(label)) return resolveNodeSet(*set);
         }
     }
@@ -1134,8 +1133,8 @@ std::vector<FemModle::LoadFace> FemModle::loadFaces(const std::string& target, c
     int index = -1;
     if (step != steps_.end()) index = static_cast<int>(step - steps_.begin());
     const Surface* surface = nullptr;
-    for (const std::unique_ptr<InteractionObject>& interaction : interactions_) {
-        const Surface* candidate = dynamic_cast<const Surface*>(interaction.get());
+    for (const std::unique_ptr<InteractionObject>& inter : interactions_) {
+        const Surface* candidate = dynamic_cast<const Surface*>(inter.get());
         if (!candidate || candidate->stepIndex() > index ||
             Abaqus_Reader::labelKey(candidate->name()) != key) continue;
         bool matches = false;
@@ -1351,22 +1350,22 @@ void FemModle::finalizeElements() {
         element->clearIntegrationPoints();
         element->setSection(nullptr);
     }
-    const auto bindMaterial = [&](Section& section) {
+    const auto bindMat = [&](Section& section) {
         if (!section.materialName().empty()) section.setMaterial(findMaterial(section.materialName()));
     };
-    for (const std::unique_ptr<Section>& section : assembly().sectionDeclarations()) bindMaterial(*section);
+    for (const std::unique_ptr<Section>& section : assembly().sectionDeclarations()) bindMat(*section);
     for (Part* part : parts_) {
         part->resolvedSections_.clear();
-        for (const std::unique_ptr<Section>& section : part->sectionStore_) bindMaterial(*section);
+        for (const std::unique_ptr<Section>& section : part->sectionStore_) bindMat(*section);
     }
 
-    std::unordered_set<const ElementSet*> validatedSets;
+    std::unordered_set<const ElementSet*> seenSets;
     const auto includes = [&](const ElementSet* set, const Element& element) {
         if (!set) return false;
-        if (validatedSets.insert(set).second) validateElementSet(*set);
+        if (seenSets.insert(set).second) validateElementSet(*set);
         return elementSetContains(*set, element);
     };
-    const auto matchesSection = [&](const Element& element, const Section& section) {
+    const auto matchSec = [&](const Element& element, const Section& section) {
         const Part* part = element.part();
         const Instance* owner = part->instance();
         std::string name = section.elsetName();
@@ -1398,8 +1397,8 @@ void FemModle::finalizeElements() {
     };
 
     // 完成截面匹配和集合校验后再写回单元，避免失败时留下部分绑定。
-    std::vector<const Section*> assignments;
-    assignments.reserve(elementPtrs_.size());
+    std::vector<const Section*> assigned;
+    assigned.reserve(elementPtrs_.size());
     for (Element* elem : elementPtrs_) {
         Part* part = elem->part();
         const Section* resolved = nullptr;
@@ -1416,7 +1415,7 @@ void FemModle::finalizeElements() {
                 if (section->instanceScope()) {
                     candidate = 4; // Instance 级 Section
                 }
-                if (candidate <= priority || !matchesSection(*elem, *section)) continue;
+                if (candidate <= priority || !matchSec(*elem, *section)) continue;
                 resolved = section.get();
                 priority = candidate;
             }
@@ -1425,15 +1424,15 @@ void FemModle::finalizeElements() {
         consider(assembly().sectionDeclarations());
 
         // NODAL THICKNESS 只需对启用该选项的壳截面及其壳单元进行检查。
-        const ShellSection* nodalThicknessSection = dynamic_cast<const ShellSection*>(resolved);
-        const ShellElement* shellElement = dynamic_cast<const ShellElement*>(elem);
-        if (nodalThicknessSection && nodalThicknessSection->usesNodalThickness() &&
-            shellElement) {
-            if (!shellElement->topologyBound())
+        const ShellSection* nodalSec = dynamic_cast<const ShellSection*>(resolved);
+        const ShellElement* shellElem = dynamic_cast<const ShellElement*>(elem);
+        if (nodalSec && nodalSec->usesNodalThickness() &&
+            shellElem) {
+            if (!shellElem->topologyBound())
                 throw std::runtime_error(
                     "NODAL THICKNESS section assigned to an unbound shell element");
 
-            for (const Node* node : shellElement->nodes()) {
+            for (const Node* node : shellElem->nodes()) {
                 if (!node->nodalThickness())
                     throw std::runtime_error(
                         "NODAL THICKNESS missing at INP node " +
@@ -1441,7 +1440,7 @@ void FemModle::finalizeElements() {
                         std::to_string(elem->getId()) + " in Part '" + part->name() + "'");
             }
         }
-        assignments.push_back(resolved);
+        assigned.push_back(resolved);
     }
 
     int nResolved = 0;
@@ -1449,18 +1448,18 @@ void FemModle::finalizeElements() {
     // assignments 与 elementPtrs_ 按相同下标一一对应。
     for (std::size_t i = 0; i < elementPtrs_.size(); ++i) {
         Element* elem = elementPtrs_[i];
-        const Section* resolved = assignments[i];
+        const Section* resolved = assigned[i];
         if (resolved) {
             Part* part = elem->part();
             // 单元所属的计算 Part 已持有该 Section 时直接复用；
             // 否则在该计算 Part 创建本地副本，确保单元引用的 Section 生命周期安全。
-            const Section* sectionForPart = nullptr;
+            const Section* partSec = nullptr;
             if (resolved->part() == part) {
-                sectionForPart = resolved;
+                partSec = resolved;
             } else {
-                sectionForPart = &part->resolveSection(*resolved);
+                partSec = &part->resolveSection(*resolved);
             }
-            elem->setSection(sectionForPart);
+            elem->setSection(partSec);
             ++nResolved;
         }
 
@@ -1476,7 +1475,7 @@ void FemModle::finalizeElements() {
 
 // ---------------- 摘要 ----------------
 void FemModle::summary(std::ostream& os) const {
-    const auto writeWrapped = [&os](const std::string& label,
+    const auto writeWrap = [&os](const std::string& label,
                                     const std::vector<std::string>& values,
                                     std::size_t columns = 6,
                                     std::size_t continuationIndent = 5) {
@@ -1495,10 +1494,10 @@ void FemModle::summary(std::ostream& os) const {
     };
     os << "========== FEM Model Summary: " << name_ << " ==========\n";
     os << "[Nodes]      " << nodes_.size() << "\n";
-    std::size_t assemblyNodeCount = 0;
+    std::size_t asmNodes = 0;
     for (const Node* n : nodes_)
-        if (n && (!n->part() || n->part() == assembly().geometryPart())) ++assemblyNodeCount;
-    os << "[Assembly Nodes] " << assemblyNodeCount;
+        if (n && (!n->part() || n->part() == assembly().geometryPart())) ++asmNodes;
+    os << "[Assembly Nodes] " << asmNodes;
     os << "\n";
     os << "[Elements]   " << elementPtrs_.size() << "\n";
     {
@@ -1509,7 +1508,7 @@ void FemModle::summary(std::ostream& os) const {
         for (auto& kv : byType) {
             typeItems.push_back(kv.first + "=" + std::to_string(kv.second));
         }
-        writeWrapped("   element types", typeItems);
+        writeWrap("   element types", typeItems);
     }
     {
         int dimCount[4] = {0, 0, 0, 0};
@@ -1529,7 +1528,7 @@ void FemModle::summary(std::ostream& os) const {
         const std::size_t cohesive = static_cast<std::size_t>(Element::Category::Cohesive);
         const std::size_t connector = static_cast<std::size_t>(Element::Category::Connector);
         const std::size_t mass = static_cast<std::size_t>(Element::Category::Mass);
-        const std::size_t rotaryInertia = static_cast<std::size_t>(Element::Category::RotaryInertia);
+        const std::size_t rotInertia = static_cast<std::size_t>(Element::Category::RotaryInertia);
         const std::size_t spring = static_cast<std::size_t>(Element::Category::Spring);
         const std::size_t rigid = static_cast<std::size_t>(Element::Category::Rigid);
         const std::size_t gasket = static_cast<std::size_t>(Element::Category::Gasket);
@@ -1542,12 +1541,12 @@ void FemModle::summary(std::ostream& os) const {
            << "         - Beam: " << catCount[beam] << "\n"
            << "         - Rod/Truss: " << rodCount << "\n";
         os << "     - Special Purpose: " << (catCount[cohesive] + catCount[connector] +
-                                              catCount[mass] + catCount[rotaryInertia] +
+                                              catCount[mass] + catCount[rotInertia] +
                                               catCount[spring] + catCount[rigid] + catCount[gasket]) << "\n"
            << "         - Cohesive: " << catCount[cohesive] << "\n"
            << "         - Connector: " << catCount[connector] << "\n"
            << "         - Mass: " << catCount[mass] << "\n"
-           << "         - Rotary Inertia: " << catCount[rotaryInertia] << "\n"
+           << "         - Rotary Inertia: " << catCount[rotInertia] << "\n"
            << "         - Spring: " << catCount[spring] << "\n"
            << "         - Rigid: " << catCount[rigid] << "\n"
            << "         - Gasket: " << catCount[gasket] << "\n";
@@ -1591,11 +1590,11 @@ void FemModle::summary(std::ostream& os) const {
                    << e->dimensionLabel() << " geometry=" << e->geometryShapeName() << "\n";
     }
     {
-        size_t links = 0, orphanNodes = 0, unbound = 0;
-        for (const Node* n : nodes_) { links += n->elements().size(); if (n->elements().empty()) ++orphanNodes; }
+        size_t links = 0, orphans = 0, unbound = 0;
+        for (const Node* n : nodes_) { links += n->elements().size(); if (n->elements().empty()) ++orphans; }
         for (const Element* e : elementPtrs_) if (!e->topologyBound()) ++unbound;
         os << "[Topology]   node->element links: " << links
-           << ", nodes w/o element: " << orphanNodes << ", unbound elements: " << unbound << "\n";
+           << ", nodes w/o element: " << orphans << ", unbound elements: " << unbound << "\n";
         os << "             parts: " << parts_.size()
            << ", nodes: " << nodes_.size() << ", elements: " << elementPtrs_.size() << "\n";
     }
@@ -1629,9 +1628,9 @@ void FemModle::summary(std::ostream& os) const {
                << " (" << fm->viscosityValues().size() << " values)\n";
         }
     }
-    const std::vector<const Section*> modelSections = sections();
-    os << "[Sections]   " << modelSections.size() << "\n";
-    for (const Section* s : modelSections) {
+    const std::vector<const Section*> modelSecs = sections();
+    os << "[Sections]   " << modelSecs.size() << "\n";
+    for (const Section* s : modelSecs) {
         os << "   - " << s->kind() << "  elset='" << s->elsetName() << "'";
         if (!s->materialName().empty()) os << "  material=" << s->materialName();
         os << "\n";
@@ -1648,12 +1647,12 @@ void FemModle::summary(std::ostream& os) const {
     for (const std::unique_ptr<MassScaling>& scaling : massScalings_)
         if (scaling) os << "   - FIXED MASS SCALING  " << scaling->summary() << "\n";
     os << "[Interactions] " << interactions_.size() << "\n";
-    for (const std::unique_ptr<InteractionObject>& interaction : interactions_) {
-        if (!interaction) continue;
+    for (const std::unique_ptr<InteractionObject>& inter : interactions_) {
+        if (!inter) continue;
         const char* scope = " (model data)";
-        if (interaction->stepIndex() >= 0) scope = " (step data)";
-        os << "   - " << interaction->keyword() << "  [" << interaction->category() << "]  "
-           << interaction->summary() << scope << "\n";
+        if (inter->stepIndex() >= 0) scope = " (step data)";
+        os << "   - " << inter->keyword() << "  [" << inter->category() << "]  "
+           << inter->summary() << scope << "\n";
     }
     os << "[BCs]        " << bcs_.size() << "\n";
     for (const std::unique_ptr<BoundaryCondition>& bc : bcs_)
@@ -1691,28 +1690,28 @@ void FemModle::summary(std::ostream& os) const {
         typeItems.reserve(byType.size());
         for (const auto& kv : byType)
             typeItems.push_back(kv.first + "=" + std::to_string(kv.second));
-        writeWrapped("       element types", typeItems, 6, 9);
+        writeWrap("       element types", typeItems, 6, 9);
 
-        std::map<int, int> byDimension;
-        std::size_t sectionBound = 0;
+        std::map<int, int> byDim;
+        std::size_t nBound = 0;
         for (const Element* e : p->elements()) {
             if (!e) continue;
-            ++byDimension[e->dimension()];
-            if (e->section()) ++sectionBound;
+            ++byDim[e->dimension()];
+            if (e->section()) ++nBound;
         }
         os << "       dimensions:";
-        if (byDimension.empty()) os << " (none)";
-        for (const auto& kv : byDimension) os << "  " << kv.first << "D=" << kv.second;
+        if (byDim.empty()) os << " (none)";
+        for (const auto& kv : byDim) os << "  " << kv.first << "D=" << kv.second;
         os << "\n";
-        os << "       elements with section: " << sectionBound << "/"
+        os << "       elements with section: " << nBound << "/"
            << p->elements().size() << "\n";
 
         // 截面：Abaqus 允许 *SECTION 家族写在 *PART 内部，读取时挂到该零件
-        const std::vector<const Section*> partSections = p->sections();
-        os << "       sections: " << partSections.size();
-        if (partSections.empty()) os << "  (none)";
+        const std::vector<const Section*> partSecs = p->sections();
+        os << "       sections: " << partSecs.size();
+        if (partSecs.empty()) os << "  (none)";
         os << "\n";
-        for (const Section* sec : partSections) {
+        for (const Section* sec : partSecs) {
             if (!sec) continue;
             os << "         - " << sec->kind() << "  elset='" << sec->elsetName() << "'";
             if (!sec->materialName().empty()) os << "  material=" << sec->materialName();
@@ -1720,12 +1719,12 @@ void FemModle::summary(std::ostream& os) const {
         }
 
         // 集合名（Abaqus 的集合名是零件局部的，这里按零件分开展示）
-        writeWrapped("       node sets", p->nodeSetNames(), 6, 9);
-        writeWrapped("       element sets", p->elementSetNames(), 6, 9);
+        writeWrap("       node sets", p->nodeSetNames(), 6, 9);
+        writeWrap("       element sets", p->elementSetNames(), 6, 9);
     }
-    std::string assemblyName = assembly().name();
-    if (assemblyName.empty()) assemblyName = "(unnamed)";
-    os << "[Assembly]   " << assemblyName
+    std::string asmName = assembly().name();
+    if (asmName.empty()) asmName = "(unnamed)";
+    os << "[Assembly]   " << asmName
        << ", " << assembly().instances().size() << " instance(s)\n";
     for (const Instance* inst : assembly().instances()) {
         if (!inst) continue;

@@ -31,26 +31,27 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
     const auto& nodes = model.nodes();
     const auto& elements = model.elements();
     const auto& assembly = model.assembly();
-    const bool assemblyOutput = !assembly.name().empty() || !assembly.instances().empty() ||
+    const bool asmOut = !assembly.name().empty() || !assembly.instances().empty() ||
                                 assembly.geometryPart();
     const auto inAssembly = [&](const Part* part) {
         return part && (part->instance() || part == assembly.geometryPart());
     };
-    std::vector<bool> assemblyNodes;
-    if (assemblyOutput) {
-        assemblyNodes.resize(nodes.size());
+    // 记录输出节点是否直属于 Assembly。
+    std::vector<bool> asmNodes;
+    if (asmOut) {
+        asmNodes.resize(nodes.size());
         for (const Part* part : model.parts()) {
             if (!inAssembly(part)) continue;
             for (const Node* node : part->nodes()) {
                 const int index = model.localIdOf(node->getId());
-                if (index >= 0) assemblyNodes[static_cast<std::size_t>(index)] = true;
+                if (index >= 0) asmNodes[static_cast<std::size_t>(index)] = true;
             }
         }
     }
     std::vector<const Node*> validNodes;
     validNodes.reserve(nodes.size());
     for (std::size_t i = 0; i < nodes.size(); ++i)
-        if (nodes[i] && (!assemblyOutput || assemblyNodes[i])) validNodes.push_back(nodes[i]);
+        if (nodes[i] && (!asmOut || asmNodes[i])) validNodes.push_back(nodes[i]);
     const int nNodes = static_cast<int>(validNodes.size());
 
     // Map model node IDs to dense VTK indices.
@@ -58,11 +59,11 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
     for (int i = 0; i < nNodes; ++i)
         vtkIndex[validNodes[static_cast<size_t>(i)]->getId()] = i;
 
-    std::vector<const Element*> validElements;
-    validElements.reserve(elements.size());
+    std::vector<const Element*> validElems;
+    validElems.reserve(elements.size());
     for (const Element* element : elements) {
         if (!element || !element->topologyBound() || element->vtkType() < 0) continue;
-        if (assemblyOutput && !inAssembly(element->part())) continue;
+        if (asmOut && !inAssembly(element->part())) continue;
         bool valid = true;
         for (int nodeId : element->nodeIds()) {
             if (vtkIndex.find(nodeId) == vtkIndex.end()) {
@@ -70,7 +71,7 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
                 break;
             }
         }
-        if (valid) validElements.push_back(element);
+        if (valid) validElems.push_back(element);
     }
 
     // ---- VTK header ----
@@ -85,13 +86,13 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
         out << n->x() << " " << n->y() << " " << n->z() << "\n";
 
     // ---- CELLS: element connectivity (counts + mapped point indices) ----
-    size_t totalCells = validElements.size();
+    size_t totalCells = validElems.size();
     size_t totalInts = 0;
-    for (const Element* e : validElements)
+    for (const Element* e : validElems)
         totalInts += 1 + static_cast<size_t>(e->numNodes());
 
     out << "CELLS " << totalCells << " " << totalInts << "\n";
-    for (const Element* e : validElements) {
+    for (const Element* e : validElems) {
         out << e->numNodes();
         for (int nid : e->nodeIds()) {
             auto it = vtkIndex.find(nid);
@@ -102,7 +103,7 @@ bool VtkOutput::writeInitialMesh(const FemModle& model,
 
     // ---- CELL_TYPES: polymorphic per-element VTK cell type ----
     out << "CELL_TYPES " << totalCells << "\n";
-    for (const Element* e : validElements) out << e->vtkType() << "\n";
+    for (const Element* e : validElems) out << e->vtkType() << "\n";
 
     // Geometry only: no POINT_DATA / CELL_DATA blocks are written here
     // (phase-1 requirement 7 - the VTK file must not carry mass or fields).

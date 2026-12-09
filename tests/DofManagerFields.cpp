@@ -84,27 +84,28 @@ private:
 void testAbaqusFieldDofNumbering() {
     FemModle model("FieldDOF");
 
-    Part& thermalPart = model.createPart("THERMAL");
-    addNodes(model, thermalPart, 1, 4);
-    thermalPart.addElement(createElementByType("DC2D4", 101, {1, 2, 3, 4}));
+    // 在同一模型中覆盖纯热、热力耦合、孔压和声学等自由度布局。
+    Part& thPart = model.createPart("THERMAL");
+    addNodes(model, thPart, 1, 4);
+    thPart.addElement(createElementByType("DC2D4", 101, {1, 2, 3, 4}));
 
-    Part& thermoMechanicalPart = model.createPart("THERMO_MECHANICAL");
-    addNodes(model, thermoMechanicalPart, 5, 8);
-    thermoMechanicalPart.addElement(createElementByType(
+    Part& tmPart = model.createPart("THERMO_MECHANICAL");
+    addNodes(model, tmPart, 5, 8);
+    tmPart.addElement(createElementByType(
         "C3D8T", 102, {5, 6, 7, 8, 9, 10, 11, 12}));
 
-    Part& porePressurePart = model.createPart("PORE_PRESSURE");
-    addNodes(model, porePressurePart, 13, 8);
-    porePressurePart.addElement(createElementByType(
+    Part& porePart = model.createPart("PORE_PRESSURE");
+    addNodes(model, porePart, 13, 8);
+    porePart.addElement(createElementByType(
         "C3D8P", 103, {13, 14, 15, 16, 17, 18, 19, 20}));
 
-    Part& acousticPart = model.createPart("ACOUSTIC");
-    addNodes(model, acousticPart, 21, 2);
-    acousticPart.addElement(createElementByType("AC1D2", 104, {21, 22}));
+    Part& acPart = model.createPart("ACOUSTIC");
+    addNodes(model, acPart, 21, 2);
+    acPart.addElement(createElementByType("AC1D2", 104, {21, 22}));
 
-    Part& highDofPart = model.createPart("HIGH_DOF");
-    addNodes(model, highDofPart, 23, 1);
-    highDofPart.addElement(std::make_unique<TestDofElement>(
+    Part& hiDofPart = model.createPart("HIGH_DOF");
+    addNodes(model, hiDofPart, 23, 1);
+    hiDofPart.addElement(std::make_unique<TestDofElement>(
         105, std::vector<int>{23}, Node::dofIndexFromAbaqusNumber(34)));
 
     Part& mixedPart = model.createPart("MIXED");
@@ -112,22 +113,22 @@ void testAbaqusFieldDofNumbering() {
     mixedPart.addElement(createElementByType("CPS4", 106, {24, 25, 26, 27}));
     mixedPart.addElement(createElementByType("DC2D4", 107, {24, 25, 26, 27}));
 
-    Part& thermalLinePart = model.createPart("THERMAL_LINE");
-    addNodes(model, thermalLinePart, 28, 2);
-    thermalLinePart.addElement(createElementByType("DC1D2", 108, {28, 29}));
+    Part& thLinePart = model.createPart("THERMAL_LINE");
+    addNodes(model, thLinePart, 28, 2);
+    thLinePart.addElement(createElementByType("DC1D2", 108, {28, 29}));
 
-    Part& axisymmetricPart = model.createPart("AXISYMMETRIC_THERMO_MECHANICAL");
-    addNodes(model, axisymmetricPart, 30, 4);
-    axisymmetricPart.addElement(createElementByType("CAX4RT", 109, {30, 31, 32, 33}));
+    Part& axiPart = model.createPart("AXISYMMETRIC_THERMO_MECHANICAL");
+    addNodes(model, axiPart, 30, 4);
+    axiPart.addElement(createElementByType("CAX4RT", 109, {30, 31, 32, 33}));
 
-    Part& acousticSolidPart = model.createPart("ACOUSTIC_SOLID");
-    addNodes(model, acousticSolidPart, 34, 8);
-    acousticSolidPart.addElement(createElementByType(
+    Part& acSolPart = model.createPart("ACOUSTIC_SOLID");
+    addNodes(model, acSolPart, 34, 8);
+    acSolPart.addElement(createElementByType(
         "AC3D8", 110, {34, 35, 36, 37, 38, 39, 40, 41}));
 
-    Part& acousticInfinitePart = model.createPart("ACOUSTIC_INFINITE");
-    addNodes(model, acousticInfinitePart, 42, 8);
-    acousticInfinitePart.addElement(createElementByType(
+    Part& infAcPart = model.createPart("ACOUSTIC_INFINITE");
+    addNodes(model, infAcPart, 42, 8);
+    infAcPart.addElement(createElementByType(
         "ACIN3D8", 111, {42, 43, 44, 45, 46, 47, 48, 49}));
 
     model.finalizeElements();
@@ -138,32 +139,32 @@ void testAbaqusFieldDofNumbering() {
     // + 2 thermal + 4*(two translations + temperature) + 8 + 8 acoustic pressure.
     require(dofs.numDofs() == 113, "unexpected global equation count for mixed-field DOFs");
 
-    const Node& thermalNode = node(model, 1);
-    require(thermalNode.globalDofForInputComponent(11) > 0 &&
-            thermalNode.globalDofForInputComponent(1) == -1,
+    const Node& thNode = node(model, 1);
+    require(thNode.globalDofForInputComponent(11) > 0 &&
+            thNode.globalDofForInputComponent(1) == -1,
             "thermal element did not activate only temperature DOF 11");
 
-    const Node& thermoMechanicalNode = node(model, 5);
-    require(thermoMechanicalNode.globalDofForInputComponent(1) > 0 &&
-            thermoMechanicalNode.globalDofForInputComponent(2) > 0 &&
-            thermoMechanicalNode.globalDofForInputComponent(3) > 0 &&
-            thermoMechanicalNode.globalDofForInputComponent(11) > 0 &&
-            thermoMechanicalNode.globalDofForInputComponent(4) == -1,
+    const Node& tmNode = node(model, 5);
+    require(tmNode.globalDofForInputComponent(1) > 0 &&
+            tmNode.globalDofForInputComponent(2) > 0 &&
+            tmNode.globalDofForInputComponent(3) > 0 &&
+            tmNode.globalDofForInputComponent(11) > 0 &&
+            tmNode.globalDofForInputComponent(4) == -1,
             "thermo-mechanical element produced an incorrect nodal DOF set");
 
-    const Node& porePressureNode = node(model, 13);
-    require(porePressureNode.globalDofForInputComponent(8) > 0 &&
-            porePressureNode.globalDofForInputComponent(11) == -1,
+    const Node& poreNode = node(model, 13);
+    require(poreNode.globalDofForInputComponent(8) > 0 &&
+            poreNode.globalDofForInputComponent(11) == -1,
             "pore-pressure element did not activate DOF 8 correctly");
 
-    const Node& acousticNode = node(model, 21);
-    require(acousticNode.globalDofForInputComponent(8) > 0 &&
-            acousticNode.globalDofForInputComponent(1) == -1,
+    const Node& acNode = node(model, 21);
+    require(acNode.globalDofForInputComponent(8) > 0 &&
+            acNode.globalDofForInputComponent(1) == -1,
             "acoustic element did not activate pressure DOF 8 correctly");
 
-    const Node& highDofNode = node(model, 23);
-    require(highDofNode.globalDofForInputComponent(34) > 0 &&
-            highDofNode.globalDofForInputComponent(35) == -1,
+    const Node& hiDofNode = node(model, 23);
+    require(hiDofNode.globalDofForInputComponent(34) > 0 &&
+            hiDofNode.globalDofForInputComponent(35) == -1,
             "DofManager did not number the highest standard Abaqus DOF slot");
 
     const Node& sharedNode = node(model, 24);
@@ -173,24 +174,24 @@ void testAbaqusFieldDofNumbering() {
             sharedNode.globalDofForInputComponent(3) == -1,
             "shared-node activation did not form the union of element DOF layouts");
 
-    const Node& thermalLineNode = node(model, 28);
-    require(thermalLineNode.globalDofForInputComponent(11) > 0 &&
-            thermalLineNode.globalDofForInputComponent(1) == -1,
+    const Node& thLineNode = node(model, 28);
+    require(thLineNode.globalDofForInputComponent(11) > 0 &&
+            thLineNode.globalDofForInputComponent(1) == -1,
             "DC1D2 did not activate temperature DOF 11");
 
-    const Node& axisymmetricNode = node(model, 30);
-    require(axisymmetricNode.globalDofForInputComponent(1) > 0 &&
-            axisymmetricNode.globalDofForInputComponent(2) > 0 &&
-            axisymmetricNode.globalDofForInputComponent(11) > 0 &&
-            axisymmetricNode.globalDofForInputComponent(3) == -1,
+    const Node& axiNode = node(model, 30);
+    require(axiNode.globalDofForInputComponent(1) > 0 &&
+            axiNode.globalDofForInputComponent(2) > 0 &&
+            axiNode.globalDofForInputComponent(11) > 0 &&
+            axiNode.globalDofForInputComponent(3) == -1,
             "CAX4RT did not activate its radial, axial, and temperature DOFs");
 
-    const Node& acousticSolidNode = node(model, 34);
-    const Node& acousticInfiniteNode = node(model, 42);
-    require(acousticSolidNode.globalDofForInputComponent(8) > 0 &&
-            acousticSolidNode.globalDofForInputComponent(1) == -1 &&
-            acousticInfiniteNode.globalDofForInputComponent(8) > 0 &&
-            acousticInfiniteNode.globalDofForInputComponent(1) == -1,
+    const Node& acSolNode = node(model, 34);
+    const Node& infAcNode = node(model, 42);
+    require(acSolNode.globalDofForInputComponent(8) > 0 &&
+            acSolNode.globalDofForInputComponent(1) == -1 &&
+            infAcNode.globalDofForInputComponent(8) > 0 &&
+            infAcNode.globalDofForInputComponent(1) == -1,
             "3D acoustic elements did not activate pressure DOF 8");
 
     require(dofs.locationVector(element(model, 101)).size() == 4 &&
@@ -206,13 +207,13 @@ void testAbaqusFieldDofNumbering() {
             dofs.locationVector(element(model, 111)).size() == 8,
             "mixed-field element location vectors have incorrect lengths");
 
-    const auto originalDofCount = dofs.numDofs();
-    const auto originalLocation = dofs.locationVector(element(model, 106));
-    const auto& planeLayout = dofs.layout(element(model, 106)).entries;
-    require(planeLayout.size() == 8 &&
-            planeLayout[0].nodeIndex == 0 && planeLayout[0].component == Node::kDofUx &&
-            planeLayout[1].nodeIndex == 0 && planeLayout[1].component == Node::kDofUy &&
-            planeLayout[2].nodeIndex == 1 && planeLayout[2].component == Node::kDofUx,
+    const auto nDofBefore = dofs.numDofs();
+    const auto oldLoc = dofs.locationVector(element(model, 106));
+    const auto& planeDofs = dofs.layout(element(model, 106)).entries;
+    require(planeDofs.size() == 8 &&
+            planeDofs[0].nodeIndex == 0 && planeDofs[0].component == Node::kDofUx &&
+            planeDofs[1].nodeIndex == 0 && planeDofs[1].component == Node::kDofUy &&
+            planeDofs[2].nodeIndex == 1 && planeDofs[2].component == Node::kDofUx,
             "plane element local DOF ordering changed");
     for (int equation = 1; equation <= static_cast<int>(dofs.numDofs()); ++equation) {
         const auto* reverse = dofs.nodeDof(equation);
@@ -221,8 +222,8 @@ void testAbaqusFieldDofNumbering() {
     }
 
     const DofManager& rebuilt = model.buildDofManager();
-    require(rebuilt.numDofs() == originalDofCount &&
-            rebuilt.locationVector(element(model, 106)) == originalLocation,
+    require(rebuilt.numDofs() == nDofBefore &&
+            rebuilt.locationVector(element(model, 106)) == oldLoc,
             "rebuilding the DOF map changed equation count or element ordering");
 }
 
@@ -240,37 +241,37 @@ void testOutOfRangeDofRejected() {
     } catch (const std::runtime_error&) {
         rejected = true;
     }
-    const Node& invalidNode = node(model, 1);
-    require(rejected && !model.dofManager().ready() && invalidNode.activeDofs().none() &&
-            std::all_of(invalidNode.globalDofs().begin(), invalidNode.globalDofs().end(),
+    const Node& badNode = node(model, 1);
+    require(rejected && !model.dofManager().ready() && badNode.activeDofs().none() &&
+            std::all_of(badNode.globalDofs().begin(), badNode.globalDofs().end(),
                         [](int equation) { return equation == -1; }),
             "out-of-range DOF was accepted or left partial numbering behind");
 }
 
 void testThermalShellDofLayouts() {
-    ShellSection defaultSection("DEFAULT", "MAT", 1.0);
-    require(defaultSection.temperatureDofCount() == 5,
+    ShellSection defSec("DEFAULT", "MAT", 1.0);
+    require(defSec.temperatureDofCount() == 5,
             "homogeneous Simpson shell section did not use the Abaqus default of five points");
 
-    ShellSection gaussSection("GAUSS", "MAT", 1.0);
-    gaussSection.setIntegrationRule(ShellSection::IntegrationRule::Gauss);
-    bool rejectedGauss = false;
+    ShellSection gaussSec("GAUSS", "MAT", 1.0);
+    gaussSec.setIntegrationRule(ShellSection::IntegrationRule::Gauss);
+    bool gaussErr = false;
     try {
-        (void)gaussSection.temperatureDofCount();
+        (void)gaussSec.temperatureDofCount();
     } catch (const std::logic_error&) {
-        rejectedGauss = true;
+        gaussErr = true;
     }
-    require(rejectedGauss, "thermal shell section incorrectly accepted Gauss integration");
+    require(gaussErr, "thermal shell section incorrectly accepted Gauss integration");
 
-    ShellSection invalidSection("INVALID", "MAT", 1.0);
-    invalidSection.setIntegrationPointsThroughThickness(4);
-    bool rejectedEvenCount = false;
+    ShellSection badSec("INVALID", "MAT", 1.0);
+    badSec.setIntegrationPointsThroughThickness(4);
+    bool evenErr = false;
     try {
-        (void)invalidSection.temperatureDofCount();
+        (void)badSec.temperatureDofCount();
     } catch (const std::logic_error&) {
-        rejectedEvenCount = true;
+        evenErr = true;
     }
-    require(rejectedEvenCount, "thermal shell section incorrectly accepted an even Simpson point count");
+    require(evenErr, "thermal shell section incorrectly accepted an even Simpson point count");
 
     FemModle model("ThermalShellDOFs");
     addShellElement(model, "S3T", "S3T_PART", 201, 1, 3, 3);
@@ -303,22 +304,22 @@ void testThermalShellDofLayouts() {
         require(node(model, nodeId).globalDofForInputComponent(13) > 0,
                 "S8RT corner node is missing its temperature DOF");
     for (int nodeId = 19; nodeId <= 22; ++nodeId) {
-        const Node& midsideNode = node(model, nodeId);
-        require(midsideNode.globalDofForInputComponent(1) > 0 &&
-                midsideNode.globalDofForInputComponent(6) > 0 &&
-                midsideNode.globalDofForInputComponent(11) == -1,
+        const Node& midNode = node(model, nodeId);
+        require(midNode.globalDofForInputComponent(1) > 0 &&
+                midNode.globalDofForInputComponent(6) > 0 &&
+                midNode.globalDofForInputComponent(11) == -1,
                 "S8RT midside node incorrectly received a temperature DOF");
     }
 
     const auto* shellS4RT = dynamic_cast<const ShellElement*>(&element(model, 204));
-    const auto* shellSection = shellS4RT
+    const auto* shellSec = shellS4RT
         ? dynamic_cast<const ShellSection*>(shellS4RT->section()) : nullptr;
-    require(shellSection && shellSection->temperatureDofCount() == 5,
+    require(shellSec && shellSec->temperatureDofCount() == 5,
             "S4RT shell section did not preserve its thickness integration rule");
     require(!element(model, 204).dofLayout().has_value(),
             "section-dependent shell exposed a misleading section-free base layout");
-    const auto fullShellLayout = element(model, 204).dofLayout(shellSection);
-    require(fullShellLayout && fullShellLayout->entries.size() == 44,
+    const auto fullLayout = element(model, 204).dofLayout(shellSec);
+    require(fullLayout && fullLayout->entries.size() == 44,
             "section-aware shell layout omitted thickness temperature DOFs");
     require(dofs.locationVector(element(model, 201)).size() == 27 &&
             dofs.locationVector(element(model, 202)).size() == 33 &&

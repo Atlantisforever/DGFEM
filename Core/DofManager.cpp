@@ -95,41 +95,42 @@ ElementDofLayout connectorLayout(const FemModle& model, const Element& element,
     if (!matched || matched->data().empty())
         throw layoutError(element, "missing *CONNECTOR SECTION with a connection type");
 
-    bool translation = false;
+    // 连接器可按两端选项分别激活转动分量。
+    bool trans = false;
     bool rotation = false;
-    bool rotateFirstEnd = false;
-    bool rotateSecondEnd = false;
+    bool rotFirst = false;
+    bool rotSecond = false;
     bool join = false;
     for (const auto& field : Reader_KeyFile::splitComma(matched->data().front())) {
         const auto type = Reader_KeyFile::toUpper(Reader_KeyFile::trim(field));
         if (type.empty()) continue;
         if ((type == "AXIAL" || type == "JOIN" || type == "LINK" ||
-             type == "CARTESIAN" || type == "PROJECTION CARTESIAN") && !translation) {
-            translation = true;
+             type == "CARTESIAN" || type == "PROJECTION CARTESIAN") && !trans) {
+            trans = true;
             join = type == "JOIN";
-            rotateSecondEnd = type == "PROJECTION CARTESIAN";
-            rotateFirstEnd = type == "CARTESIAN" || rotateSecondEnd;
+            rotSecond = type == "PROJECTION CARTESIAN";
+            rotFirst = type == "CARTESIAN" || rotSecond;
         } else if ((type == "REVOLUTE" || type == "ROTATION") && !rotation) {
             rotation = true;
-        } else if ((type == "HINGE" || type == "BEAM") && !translation && !rotation) {
-            translation = rotation = true;
+        } else if ((type == "HINGE" || type == "BEAM") && !trans && !rotation) {
+            trans = rotation = true;
         } else {
             throw layoutError(element, "unsupported or conflicting connector type '" + type + "'");
         }
     }
-    if (!translation && !rotation) throw layoutError(element, "empty connector type");
+    if (!trans && !rotation) throw layoutError(element, "empty connector type");
 
     ElementDofLayout layout;
     for (std::size_t node = 0; node < element.nodes().size(); ++node) {
         const bool firstEnd = node == 0 && !element.connectorGroundAtFirstEnd();
-        const bool usesRotation = rotation || (firstEnd ? rotateFirstEnd : rotateSecondEnd);
-        if (translation)
+        const bool usesRot = rotation || (firstEnd ? rotFirst : rotSecond);
+        if (trans)
             for (int component = Node::kDofUx; component <= Node::kDofUz; ++component)
                 layout.entries.push_back({node, component});
         // JOIN 跟随第一端已有的转动，但自身不激活转动自由度。
-        if (usesRotation || (join && firstEnd))
+        if (usesRot || (join && firstEnd))
             for (int component = Node::kDofRx; component <= Node::kDofRz; ++component)
-                layout.entries.push_back({node, component, !usesRotation});
+                layout.entries.push_back({node, component, !usesRot});
     }
     return layout;
 }
@@ -170,18 +171,19 @@ void DofManager::build(FemModle& model) {
     }
 
     // 收集全局 ConnectorSection；带 stepIndex 的截面属于分析步，不参与模型级 DOF 建立。
-    std::vector<const ConnectorSection*> connectorSections;
-    for (const auto& interaction : model.interactions())
-        if (const auto* connector = dynamic_cast<const ConnectorSection*>(interaction.get()))
-            if (connector->stepIndex() < 0) connectorSections.push_back(connector);
+    std::vector<const ConnectorSection*> connSecs;
+    for (const auto& inter : model.interactions())
+        if (const auto* connector = dynamic_cast<const ConnectorSection*>(inter.get()))
+            if (connector->stepIndex() < 0) connSecs.push_back(connector);
     // 同一个单元集合只校验一次，供后续连接器截面匹配时复用。
-    std::unordered_set<const ElementSet*> validatedSets;
+    std::unordered_set<const ElementSet*> seenSets;
 
     // 第一阶段：遍历各计算 Part 的单元，验证拓扑和自由度布局，并收集节点需要激活的自由度。
     // 以下两个容器暂存计算结果；全部校验通过前，不写回 Node 的全局自由度编号。
-    std::vector<Node::DofMask> activeDofsByNode(nodes.size());
-    std::unordered_map<const Element*, ElementDofs> elementDofsByElement;
-    elementDofsByElement.reserve(model.elements().size());
+    // nodeMasks 按模型节点下标索引，elemDofs 按单元指针索引。
+    std::vector<Node::DofMask> nodeMasks(nodes.size());
+    std::unordered_map<const Element*, ElementDofs> elemDofs;
+    elemDofs.reserve(model.elements().size());
     for (const Part* part : model.parts()) {
         for (const Element* element : part->elements()) {
             // 单元必须属于当前 Part，且其节点指针拓扑已经由模型装配阶段绑定。
@@ -191,7 +193,7 @@ void DofManager::build(FemModle& model) {
             // 根据单元类型获取自由度布局：连接器从 ConnectorSection 解析，其他单元由自身提供。
             std::optional<ElementDofLayout> layout;
             if (element->category() == Element::Category::Connector) {
-                layout = connectorLayout(model, *element, connectorSections, validatedSets);
+                layout = connectorLayout(model, *element, connSecs, seenSets);
             } else {
                 try {
                     layout = element->dofLayout(element->section());
@@ -205,8 +207,8 @@ void DofManager::build(FemModle& model) {
                 throw layoutError(*element, "unsupported nodal DOF layout or invalid node count");
 
             // 将单元局部节点映射到 model.nodes() 的下标，并核对节点编号和拓扑指针一致。
-            std::vector<std::size_t> nodeIndices;
-            nodeIndices.reserve(element->nodes().size());
+            std::vector<std::size_t> nodeIdxs;
+            nodeIdxs.reserve(element->nodes().size());
             for (std::size_t localNode = 0; localNode < element->nodes().size(); ++localNode) {
                 const Node* node = element->nodes()[localNode];
                 const int index = node ? model.localIdOf(node->getId()) : -1;
@@ -215,54 +217,54 @@ void DofManager::build(FemModle& model) {
                     node->getId() != element->nodeIds()[localNode])
                     throw layoutError(*element, "invalid topology at local node " + std::to_string(localNode) +
                         " (model node " + std::to_string(element->nodeIds()[localNode]) + ")");
-                nodeIndices.push_back(static_cast<std::size_t>(index));
+                nodeIdxs.push_back(static_cast<std::size_t>(index));
             }
 
             // 检查单元局部布局中的节点下标和自由度分量；记录本单元实际激活的节点自由度。
             // requiresExistingActivation 表示该布局项只有在对应 DOF 已被其他布局项激活时才保留。
-            std::vector<Node::DofMask> localComponents(nodeIndices.size());
+            std::vector<Node::DofMask> localMasks(nodeIdxs.size());
             for (const auto& entry : layout->entries) {
                 // 先验证布局项引用的局部节点和 DOF 槽位，保证后续索引安全。
-                if (entry.nodeIndex >= nodeIndices.size())
+                if (entry.nodeIndex >= nodeIdxs.size())
                     throw layoutError(*element, "invalid local node index in DOF layout");
                 if (entry.component < 0 || entry.component >= Node::kMaxDof)
                     throw layoutError(*element, "invalid DOF component in local layout");
 
                 const std::size_t localNode = entry.nodeIndex;
                 const std::size_t component = static_cast<std::size_t>(entry.component);
-                Node::DofMask& localNodeComponents = localComponents[localNode];
+                Node::DofMask& nodeMask = localMasks[localNode];
                 // 一个单元不能在同一个局部节点上重复声明同一自由度分量。
-                if (localNodeComponents.test(component)) {
+                if (nodeMask.test(component)) {
                     const Node* node = element->nodes()[localNode];
                     throw layoutError(*element, "duplicate DOF component at INP node " +
                         std::to_string(node->externalId()));
                 }
-                localNodeComponents.set(component);
+                nodeMask.set(component);
 
                 // 条件项只加入单元定位向量，不独立激活节点上的全局自由度。
                 if (entry.requiresExistingActivation) continue;
 
                 // 将此项并入对应模型节点的激活掩码；多个单元共享节点时自然形成并集。
-                const std::size_t modelNodeIndex = nodeIndices[localNode];
-                activeDofsByNode[modelNodeIndex].set(component);
+                const std::size_t nodeIdx = nodeIdxs[localNode];
+                nodeMasks[nodeIdx].set(component);
             }
 
             // 保存单元布局；后续会据此生成该单元的全局定位向量。
-            if (!elementDofsByElement.emplace(element, ElementDofs{std::move(*layout), {}}).second)
+            if (!elemDofs.emplace(element, ElementDofs{std::move(*layout), {}}).second)
                 throw layoutError(*element, "element registered more than once");
         }
     }
 
     // 核对 Part 单元列表与模型级单元视图一致，确保没有漏登记或重复登记的单元。
-    if (elementDofsByElement.size() != model.elements().size())
+    if (elemDofs.size() != model.elements().size())
         throw std::runtime_error("DofManager: model and Part element registries do not agree");
     for (const Element* element : model.elements())
-        if (elementDofsByElement.find(element) == elementDofsByElement.end())
+        if (elemDofs.find(element) == elemDofs.end())
             throw std::runtime_error("DofManager: element is registered without a model Part");
 
     // 统计所有节点被激活的自由度总数，并确认全局编号可用 int 表示。
     std::size_t total = 0;
-    for (const auto& mask : activeDofsByNode) total += mask.count();
+    for (const auto& mask : nodeMasks) total += mask.count();
     if (total > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::runtime_error("DofManager: global DOF count exceeds int capacity");
 
@@ -274,7 +276,7 @@ void DofManager::build(FemModle& model) {
     for (std::size_t index = 0; index < nodes.size(); ++index) {
         numbers[index].fill(-1);
         for (int component = 0; component < Node::kMaxDof; ++component) {
-            if (!activeDofsByNode[index].test(static_cast<std::size_t>(component))) continue;
+            if (!nodeMasks[index].test(static_cast<std::size_t>(component))) continue;
             numbers[index][static_cast<std::size_t>(component)] = static_cast<int>(nodeDofs.size() + 1);
             nodeDofs.push_back({nodes[index], component});
         }
@@ -282,12 +284,12 @@ void DofManager::build(FemModle& model) {
 
     // 根据全局编号表生成每个单元的定位向量（location vector）。
     // 对 requiresExistingActivation 项，仅保留已被其他布局激活的自由度。
-    for (auto& [element, dofs] : elementDofsByElement) {
+    for (auto& [element, dofs] : elemDofs) {
         auto& entries = dofs.layout.entries;
         entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& entry) {
             if (!entry.requiresExistingActivation) return false;
             const auto index = static_cast<std::size_t>(model.localIdOf(element->nodes()[entry.nodeIndex]->getId()));
-            return !activeDofsByNode[index].test(static_cast<std::size_t>(entry.component));
+            return !nodeMasks[index].test(static_cast<std::size_t>(entry.component));
         }), entries.end());
         if (entries.empty()) throw layoutError(*element, "no active entries in the local DOF layout");
         dofs.location.reserve(entries.size());
@@ -303,7 +305,7 @@ void DofManager::build(FemModle& model) {
 
     // 最后统一提交临时结果：交换容器后写回 Node 的全局编号，避免校验失败时留下部分结果。
     nodeDofs_.swap(nodeDofs);
-    elementDofs_.swap(elementDofsByElement);
+    elementDofs_.swap(elemDofs);
     for (std::size_t global = 0; global < nodeDofs_.size(); ++global) {
         const auto& dof = nodeDofs_[global];
         dof.node->setGlobalDof(dof.component, static_cast<int>(global + 1));
@@ -317,8 +319,8 @@ void DofManager::summary(const FemModle& model, std::ostream& out) const {
         return;
     }
     out << "[DofManager] " << numDofs() << " global DOFs\n";
-    std::unordered_map<const Part*, std::size_t> nodalCounts;
-    for (const auto& dof : nodeDofs_) ++nodalCounts[dof.node->part()];
+    std::unordered_map<const Part*, std::size_t> nodeCount;
+    for (const auto& dof : nodeDofs_) ++nodeCount[dof.node->part()];
 
     std::vector<const Part*> accounted(numDofs(), nullptr);
     for (const Part* part : model.parts()) {
@@ -340,7 +342,7 @@ void DofManager::summary(const FemModle& model, std::ostream& out) const {
             }
             out << '\n';
         }
-        out << "  " << mesh << ": " << nodalCounts[part] << " DOFs on its nodes, "
+        out << "  " << mesh << ": " << nodeCount[part] << " DOFs on its nodes, "
             << used << " DOFs used by its elements\n";
     }
     for (const Node* node : model.nodes()) {

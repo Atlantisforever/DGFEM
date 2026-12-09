@@ -161,19 +161,19 @@ void testNsetScalarAndSectionGate(const WorkDirectory& work) {
                                partPrefix("S4R", nodal.c_str(), ", NODAL THICKNESS", "1."));
     FemModle nodalModel;
     require(nodalModel.loadFromInp(nodalPath.string()), "NSET thickness deck failed to load");
-    const auto& nodalElement = shell(onlyPart(nodalModel));
-    near(*nodalElement.node(0)->nodalThickness(), 2.25, "NSET scalar thickness was not assigned");
-    near(nodalElement.thicknessAtIntegrationPoint(0), 2.25,
+    const auto& nodalElem = shell(onlyPart(nodalModel));
+    near(*nodalElem.node(0)->nodalThickness(), 2.25, "NSET scalar thickness was not assigned");
+    near(nodalElem.thicknessAtIntegrationPoint(0), 2.25,
          "enabled section did not use the nodal thickness field");
 
-    auto uniformPath = writeDeck(work, "section_gate",
+    auto uniPath = writeDeck(work, "section_gate",
                                  partPrefix("S4R", nodal.c_str(), "", "7."));
-    FemModle uniformModel;
-    require(uniformModel.loadFromInp(uniformPath.string()), "uniform-section deck failed to load");
-    const auto& uniformElement = shell(onlyPart(uniformModel));
-    near(*uniformElement.node(0)->nodalThickness(), 2.25,
+    FemModle uniModel;
+    require(uniModel.loadFromInp(uniPath.string()), "uniform-section deck failed to load");
+    const auto& uniElem = shell(onlyPart(uniModel));
+    near(*uniElem.node(0)->nodalThickness(), 2.25,
          "reader discarded nodal data when the section did not enable it");
-    near(uniformElement.thicknessAtIntegrationPoint(0), 7.,
+    near(uniElem.thicknessAtIntegrationPoint(0), 7.,
          "section without NODAL THICKNESS incorrectly used nodal values");
 }
 
@@ -183,9 +183,9 @@ void testMissingNodalValuesRejected(const WorkDirectory& work) {
     const auto path = writeDeck(work, "missing_nodal_value",
                                 partPrefix("S4R", nodal.c_str(), ", NODAL THICKNESS", "1."));
     FemModle model;
-    CaptureDiagnostics diagnostics;
+    CaptureDiagnostics diag;
     require(!model.loadFromInp(path.string()), "shell with a missing nodal thickness was accepted");
-    require(diagnostics.text().find("NODAL THICKNESS missing at INP node 4") != std::string::npos,
+    require(diag.text().find("NODAL THICKNESS missing at INP node 4") != std::string::npos,
             "missing nodal thickness diagnostic did not identify the node");
 }
 
@@ -199,9 +199,9 @@ void testInvalidNodalValueRejected(const WorkDirectory& work) {
     const auto path = writeDeck(work, "invalid_nodal_value",
                                 partPrefix("S4R", nodal.c_str(), ", NODAL THICKNESS", "1."));
     FemModle model;
-    CaptureDiagnostics diagnostics;
+    CaptureDiagnostics diag;
     require(!model.loadFromInp(path.string()), "zero nodal thickness was accepted");
-    const std::string messages = diagnostics.text();
+    const std::string messages = diag.text();
     require(messages.find("invalid data row") != std::string::npos &&
             messages.find("NODAL THICKNESS missing at INP node 2") != std::string::npos,
             "invalid thickness did not produce input and section diagnostics");
@@ -320,15 +320,15 @@ void testShellShapeFunctionsAndCompositeScaling() {
     composite.addLayer(0.2, 3, "MAT1");
     composite.addLayer(0.3, 3, "MAT2");
     S4R laminate(7, {1, 2, 3, 4});
-    std::vector<Node> laminateNodes{
+    std::vector<Node> lamNodes{
         Node(1, 0., 0.), Node(2, 1., 0.), Node(3, 1., 1.), Node(4, 0., 1.)};
-    const double nodalValues[] = {1., 2., 3., 4.};
-    std::vector<Node*> laminateNodePointers;
-    for (std::size_t i = 0; i < laminateNodes.size(); ++i) {
-        laminateNodes[i].setNodalThickness(nodalValues[i]);
-        laminateNodePointers.push_back(&laminateNodes[i]);
+    const double nodalVals[] = {1., 2., 3., 4.};
+    std::vector<Node*> lamPtrs;
+    for (std::size_t i = 0; i < lamNodes.size(); ++i) {
+        lamNodes[i].setNodalThickness(nodalVals[i]);
+        lamPtrs.push_back(&lamNodes[i]);
     }
-    laminate.setNodePointers(laminateNodePointers);
+    laminate.setNodePointers(lamPtrs);
     laminate.setSection(&composite);
     laminate.initializeIntegrationPoints(material);
     const auto layers = laminate.layerThicknessesAtIntegrationPoint(0);

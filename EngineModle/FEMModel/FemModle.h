@@ -73,7 +73,7 @@ public:
     void assembleMass();
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
-    // 步初读取已提交节点状态。推进后读取节点试算状态，验收后提交。
+    // 装配节点力。单元在求内力时更新各自的积分点状态。
     void getForce(const Step& step, TimeControl* clock);
     void getExtForce(const Step& step, TimeControl* clock);
     void calcAccel();
@@ -90,7 +90,6 @@ public:
     void updataVel(const TimeControl* clock);
     ModelEnergy checkEnergy();
     void calcTrialAccel(std::vector<double>& accel) const;
-    void commitPoints();
     // 下标从 0 开始，与求解器的全局自由度向量一致。
     const BoundaryCondition* nodeBC(std::size_t index) const noexcept;
     double bcValue(const BoundaryCondition& bc, double time, const TimeControl& clock);
@@ -295,13 +294,6 @@ private:
         double damp;
     };
     std::vector<DofStart> dofStart_;
-    std::optional<double> incrIntStart_; // 本增量起点装配得到的内能
-    // 本增量内能与待提交的积分点。力和运动量由节点暂存。
-    struct ForceTrial {
-        std::optional<double> internalEnergy;
-        std::vector<std::unique_ptr<MaterialPointState>> points;
-    };
-    ForceTrial forceTrial_;
     std::vector<const BoundaryCondition*> nodeBCs(const Step& step) const;
     double halfBCVel(const BoundaryCondition& bc, double disp, double midTime,
                      double endTime, double dt, const TimeControl& clock);

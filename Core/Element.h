@@ -168,6 +168,7 @@ protected:
     // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
     // 供派生类补充几何/积分信息（自然坐标、权重、detJ）
     std::vector<MaterialPointState*>& allocateIntegrationPoints(const Material& mat);
+    std::vector<MaterialPointState*>& allocateIntegrationPoints(const Material& mat, std::size_t count);
 
     // ---- 全部数据（任何派生类不再持有数据成员）----
     int id_ = 0;

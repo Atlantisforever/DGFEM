@@ -82,17 +82,17 @@ void testSuperelasticMaterialBlock() {
             "superelastic material deck did not load");
 
     Material* material = model.findMaterial("Superelastic");
-    const auto* superelastic = dynamic_cast<const SuperelasticMaterial*>(material);
-    require(superelastic != nullptr,
+    const auto* superEl = dynamic_cast<const SuperelasticMaterial*>(material);
+    require(superEl != nullptr,
             "*SUPERELASTIC did not construct a SuperelasticMaterial");
-    require(superelastic->kind() == "SUPERELASTIC (PARAMETERS ONLY)",
+    require(superEl->kind() == "SUPERELASTIC (PARAMETERS ONLY)",
             "superelastic material kind was not retained");
 
-    near(superelastic->young(), 6.77732e6, "austenite Young's modulus was not read");
-    near(superelastic->poisson(), 0.33, "austenite Poisson ratio was not read");
-    near(superelastic->density(), 0.0006, "material density was not read");
+    near(superEl->young(), 6.77732e6, "austenite Young's modulus was not read");
+    near(superEl->poisson(), 0.33, "austenite Poisson ratio was not read");
+    near(superEl->density(), 0.0006, "material density was not read");
 
-    const auto& parameters = superelastic->parameters();
+    const auto& parameters = superEl->parameters();
     near(parameters.martensiteYoung, 3.65481e6, "martensite Young's modulus was not read");
     near(parameters.martensitePoisson, 0.33, "martensite Poisson ratio was not read");
     near(parameters.uniaxialTransformationStrain, 0.0426,
@@ -114,7 +114,7 @@ void testSuperelasticMaterialBlock() {
          "unloading stress-temperature slope was not read");
     require(parameters.volumetricTransformationStrain.has_value(),
             "NON ASSOCIATED value was not parsed");
-    near(superelastic->volumetricTransformationStrain(), 0.0426,
+    near(superEl->volumetricTransformationStrain(), 0.0426,
          "volumetric transformation strain was not retained");
     require(!parameters.shapeSetFieldVariable.has_value() &&
             parameters.shapeSetFieldTriggerValue.has_value(),
@@ -124,13 +124,13 @@ void testSuperelasticMaterialBlock() {
 
     // Parsing support must not silently substitute an elastic stress update.
     MaterialPointState state;
-    bool updateRejected = false;
+    bool updateErr = false;
     try {
-        (void)superelastic->computeStress({0.0, 0.0, 0.0}, state);
+        (void)superEl->computeStress({0.0, 0.0, 0.0}, state);
     } catch (const std::logic_error&) {
-        updateRejected = true;
+        updateErr = true;
     }
-    require(updateRejected,
+    require(updateErr,
             "unimplemented superelastic constitutive update returned a misleading stress");
 }
 } // namespace

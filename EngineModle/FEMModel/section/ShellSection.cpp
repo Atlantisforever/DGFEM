@@ -73,15 +73,15 @@ int ShellSection::temperatureDofCount() const {
     if (layers_.empty())
         throw std::logic_error("Thermally coupled composite shell section has no layers");
 
-    const bool allSinglePoint = std::all_of(layers_.begin(), layers_.end(),
+    const bool onePtEach = std::all_of(layers_.begin(), layers_.end(),
         [](const Layer* layer) { return layer && layer->integrationPoints == 1; });
-    if (allSinglePoint) {
+    if (onePtEach) {
         if (layers_.size() > 20)
             throw std::logic_error("Composite shell temperature DOF count exceeds 20");
         return static_cast<int>(layers_.size());
     }
 
-    int temperaturePoints = 1;
+    int tempPts = 1;
     for (const Layer* layer : layers_) {
         if (!layer || layer->integrationPoints < 1)
             throw std::logic_error(
@@ -94,11 +94,11 @@ int ShellSection::temperatureDofCount() const {
             throw std::logic_error(
                 "Thermally coupled composite shell layers require odd 3..19 "
                 "through-thickness integration-point counts");
-        temperaturePoints += layer->integrationPoints - 1;
-        if (temperaturePoints > 20)
+        tempPts += layer->integrationPoints - 1;
+        if (tempPts > 20)
             throw std::logic_error("Composite shell temperature DOF count exceeds 20");
     }
-    return temperaturePoints;
+    return tempPts;
 }
 
 double ShellSection::totalThickness() const {
@@ -114,8 +114,9 @@ std::vector<double> ShellSection::layerThicknessesForTotal(double totalThickness
         throw std::invalid_argument("Shell total thickness must be positive and finite");
     if (!composite_) return {totalThickness};
 
-    const double nominalTotal = this->totalThickness();
-    if (!std::isfinite(nominalTotal) || nominalTotal <= 0.0 || layers_.empty())
+    // nomTotal 为截面标称总厚度，供实际层厚度按比例换算。
+    const double nomTotal = this->totalThickness();
+    if (!std::isfinite(nomTotal) || nomTotal <= 0.0 || layers_.empty())
         throw std::logic_error("Composite shell section has no valid nominal ply thicknesses");
 
     std::vector<double> scaled;
@@ -123,10 +124,10 @@ std::vector<double> ShellSection::layerThicknessesForTotal(double totalThickness
     for (const Layer* layer : layers_) {
         if (!layer || !std::isfinite(layer->thickness) || layer->thickness <= 0.0)
             throw std::logic_error("Composite shell section contains an invalid ply thickness");
-        const double layerThickness = (layer->thickness / nominalTotal) * totalThickness;
-        if (!std::isfinite(layerThickness) || layerThickness <= 0.0)
+        const double layerThk = (layer->thickness / nomTotal) * totalThickness;
+        if (!std::isfinite(layerThk) || layerThk <= 0.0)
             throw std::domain_error("Scaled composite shell ply thickness is not positive and finite");
-        scaled.push_back(layerThickness);
+        scaled.push_back(layerThk);
     }
     return scaled;
 }

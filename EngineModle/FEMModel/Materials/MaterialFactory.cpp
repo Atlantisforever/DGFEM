@@ -25,11 +25,12 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
     }
 
     const bool fluid = definition.hasEquationOfState || definition.hasViscosity;
-    const int constitutiveFamilies = static_cast<int>(fluid) +
+    // 统计互斥的本构类型，用于检查材料定义冲突。
+    const int nFamilies = static_cast<int>(fluid) +
         static_cast<int>(definition.hyperelastic.has_value()) +
         static_cast<int>(definition.plastic) +
         static_cast<int>(definition.superelastic.has_value());
-    if (constitutiveFamilies > 1) {
+    if (nFamilies > 1) {
         error = "conflicting fluid, hyperelastic, plastic, and superelastic material behaviors";
         return nullptr;
     }
@@ -44,14 +45,14 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
 
     std::unique_ptr<Material> material;
     if (fluid) {
-        auto fluidMaterial = std::make_unique<FluidMaterial>(definition.name);
+        auto fluidMat = std::make_unique<FluidMaterial>(definition.name);
         if (definition.hasEquationOfState)
-            fluidMaterial->setEquationOfState(definition.equationOfStateType,
+            fluidMat->setEquationOfState(definition.equationOfStateType,
                                               definition.equationOfStateValues);
         if (definition.hasViscosity)
-            fluidMaterial->setViscosity(definition.viscosityDefinition,
+            fluidMat->setViscosity(definition.viscosityDefinition,
                                         definition.viscosityValues);
-        material = std::move(fluidMaterial);
+        material = std::move(fluidMat);
     } else if (definition.hyperelastic) {
         switch (*definition.hyperelastic) {
         case MaterialDefinition::HyperelasticModel::Hencky:
@@ -71,7 +72,7 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
             break;
         }
     } else if (definition.plastic) {
-        material = std::make_unique<PlasticMaterial>(definition.name);
+        material = std::make_unique<PlasticMaterial>(definition.name, definition.isotropicHardening);
     } else if (definition.superelastic) {
         material = std::make_unique<SuperelasticMaterial>(definition.name,
                                                           *definition.superelastic);
