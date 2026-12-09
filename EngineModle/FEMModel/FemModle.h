@@ -47,9 +47,8 @@ struct ModelEnergy {
 //   - Element（含积分点 MaterialPointState）由 Part 拥有；
 //   - 实例网格与源定义网格的 Node 由各自 Part 拥有；
 //   - 模型/Assembly 直属 Node 由 FemModle::nodeStore_ 拥有；
-//   - Material 全模型唯一，由 materials_ 按名称拥有；Section 只存非拥有指针。
-// 模型拥有材料，Part 持有计算截面；Section 通过所属作用域的 ELSET 关联单元。
-// 所有权用 unique_ptr 持有；指针向量为遍历视图；各对象间回程指针表达双向关系。
+//   - 材料由 materials_ 按名称持有，Part 持有计算截面并通过对应作用域的 ELSET 关联单元。
+// 直属 Part 由模型持有。Part::model() 回查模型，实例 Part 另有 Part::instance() 回查实例。
 // 全模型视图：parts_ / nodes_ / elementPtrs_ 汇总直属几何与实例网格，仅供遍历。
 class FemModle {
 public:
@@ -74,7 +73,7 @@ public:
     void assembleMass();
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
-    // 步初读取已提交节点状态。推进后读取节点试算状态，验收后提交。
+    // 装配节点力。单元在求内力时更新各自的积分点状态。
     void getForce(const Step& step, TimeControl* clock);
     void getExtForce(const Step& step, TimeControl* clock);
     void calcAccel();
@@ -91,7 +90,6 @@ public:
     void updataVel(const TimeControl* clock);
     ModelEnergy checkEnergy();
     void calcTrialAccel(std::vector<double>& accel) const;
-    void commitPoints();
     // 下标从 0 开始，与求解器的全局自由度向量一致。
     const BoundaryCondition* nodeBC(std::size_t index) const noexcept;
     double bcValue(const BoundaryCondition& bc, double time, const TimeControl& clock);
@@ -296,13 +294,6 @@ private:
         double damp;
     };
     std::vector<DofStart> dofStart_;
-    std::optional<double> incrIntStart_; // 本增量起点装配得到的内能
-    // 本增量内能与待提交的积分点。力和运动量由节点暂存。
-    struct ForceTrial {
-        std::optional<double> internalEnergy;
-        std::vector<std::unique_ptr<MaterialPointState>> points;
-    };
-    ForceTrial forceTrial_;
     std::vector<const BoundaryCondition*> nodeBCs(const Step& step) const;
     double halfBCVel(const BoundaryCondition& bc, double disp, double midTime,
                      double endTime, double dt, const TimeControl& clock);

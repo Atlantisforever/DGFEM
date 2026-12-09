@@ -39,9 +39,9 @@ private:
 };
 
 std::string load(FemModle& model, const fs::path& path) {
-    CaptureDiagnostics diagnostics;
+    CaptureDiagnostics diag;
     require(model.loadFromInp(path.string()), "INP did not load");
-    return diagnostics.text();
+    return diag.text();
 }
 
 void requireUnnumbered(const FemModle& model) {
@@ -145,10 +145,10 @@ void rejectUnboundDofs(FemModle& model) {
 
 void invalidConnectivity(const fs::path& path, const fs::path& build, const std::string& name) {
     FemModle model;
-    const auto diagnostics = load(model, path);
+    const auto diag = load(model, path);
     const auto message = name == "incomplete_nodes" ? "requires 8 node(s), got 7" :
                                                     "missing INP node P.999 (model node ";
-    require(diagnostics.find(message) != std::string::npos, "expected input diagnosis missing");
+    require(diag.find(message) != std::string::npos, "expected input diagnosis missing");
     const auto* part = model.findPart("P");
     require(part && model.numElements() == 1, "invalid element was discarded");
     const auto& invalid = element(*part, 200);
@@ -229,8 +229,8 @@ void instances(const fs::path& path) {
     require(first.section() != third.section() && first.section()->part() == a->part() &&
             third.section()->part() == c->part() && first.section()->material() == third.section()->material(),
             "instances must own separate sections while sharing model material");
-    const auto* overrideSection = element(*b->part(), 8).section();
-    require(overrideSection && overrideSection->part() == b->part(),
+    const auto* overSec = element(*b->part(), 8).section();
+    require(overSec && overSec->part() == b->part(),
             "Assembly section did not produce a Part-owned copy");
     const auto* pins = assembly.sets().findNodeSet("PINS");
     const auto* cells = assembly.sets().findElementSet("CELLS");
@@ -266,13 +266,13 @@ void instances(const fs::path& path) {
         rejected = std::string_view(error.what()).find("A.999") != std::string_view::npos;
     }
     require(rejected, "missing set node was silently mapped to another namespace");
-    bool rejectedPartialTarget = false;
+    bool partialErr = false;
     try {
         model.resolveNodeTarget("ASM.INHERITED_BAD");
     } catch (const std::runtime_error& error) {
-        rejectedPartialTarget = std::string_view(error.what()).find("A.NO_SUCH_SET") != std::string_view::npos;
+        partialErr = std::string_view(error.what()).find("A.NO_SUCH_SET") != std::string_view::npos;
     }
-    require(rejectedPartialTarget, "a malformed inherited set resolved to a partial boundary target");
+    require(partialErr, "a malformed inherited set resolved to a partial boundary target");
     requireUnnumbered(model);
     model.run();
     require(model.dofManager().ready() && model.dofManager().numDofs() == 26 &&
@@ -313,9 +313,9 @@ void instances(const fs::path& path) {
 
 void missingInstances(const fs::path& path) {
     FemModle model;
-    const auto diagnostics = load(model, path);
-    require(model.numElements() == 2 && diagnostics.find("INP node P-1.107") != std::string::npos &&
-            diagnostics.find("INP node P-2.107") != std::string::npos,
+    const auto diag = load(model, path);
+    require(model.numElements() == 2 && diag.find("INP node P-1.107") != std::string::npos &&
+            diag.find("INP node P-2.107") != std::string::npos,
             "cloned missing references did not retain their input labels");
     for (const auto* element : model.elements())
         require(!element->topologyBound(), "cloning turned a missing reference into valid topology");
@@ -342,24 +342,24 @@ void topologyRegression(const fs::path& path, const fs::path& build) {
     const auto* instance = model.assembly().findInstance("plate");
     require(instance && model.numElements() == 1 && model.findInstancePart("PLATE", "BODY") == instance->part(),
             "duplicate label or mixed-case topology lookup failed");
-    const auto& replacement = element(*instance->part(), 7);
-    require(replacement.node(3) == instance->findNode(105), "latest ELEMENT definition was not used");
+    const auto& repl = element(*instance->part(), 7);
+    require(repl.node(3) == instance->findNode(105), "latest ELEMENT definition was not used");
     require(model.resolveNodeTarget("ASM.PLATE.endnodes").back() == instance->findNode(105),
             "NSET derived from ELSET used stale connectivity");
     const auto* step = model.steps().front();
-    const auto boundaryNodes = model.resolveNodeTarget(step->boundaryConditions().front()->target(), step);
-    require(boundaryNodes == std::vector<const Node*>{instance->findNode(105)} &&
+    const auto bcNodes = model.resolveNodeTarget(step->boundaryConditions().front()->target(), step);
+    require(bcNodes == std::vector<const Node*>{instance->findNode(105)} &&
             step->boundaryConditions().front()->assemblyName() == "Asm" &&
-            model.resolveNodeTarget("asm.plate.\"Top.Edge, Left\"") == boundaryNodes,
+            model.resolveNodeTarget("asm.plate.\"Top.Edge, Left\"") == bcNodes,
             "legal mixed-case or quoted Abaqus label did not resolve");
     const auto vtk = writeVtk(model, build, "topology_regression");
     require(vtk.find("CELLS 1 5\n4 0 1 2 4\n") != std::string::npos,
             "VTK connectivity does not reflect the latest ELEMENT record");
 
     auto& material = model.addMaterial(std::make_unique<ElasticMaterial>("STEEL", 2000., 0.2));
-    require(replacement.section()->material() == &material && replacement.numIntegrationPoints() == 4,
+    require(repl.section()->material() == &material && repl.numIntegrationPoints() == 4,
             "replacing a bound material left a stale section or discarded the new state");
-    for (const auto* point : replacement.integrationPoints())
+    for (const auto* point : repl.integrationPoints())
         require(point->material() == &material && point->material()->young() == 2000.,
                 "integration point retained the old material");
     model.run();
@@ -381,20 +381,20 @@ void topologyRegression(const fs::path& path, const fs::path& build) {
     auto& a = ownership.createInstance("A", "P");
     auto& b = ownership.createInstance("B", "P");
     Node* aNode = ownership.addNode(1, 0., 0., 0., 101, a.part());
-    bool rejectedAlias = false;
+    bool aliasErr = false;
     try {
         b.part()->addNode(aNode);
     } catch (const std::invalid_argument&) {
-        rejectedAlias = true;
+        aliasErr = true;
     }
-    require(rejectedAlias && !b.findNode(101), "instance accepted a node owned by another instance");
+    require(aliasErr && !b.findNode(101), "instance accepted a node owned by another instance");
     auto* bNode = ownership.addNode(2, 0., 0., 0., 101, b.part());
     b.setTranslation(10., 0., 0.);
     auto& foreign = b.part()->addElement(createElementByType("MASS", 7, {aNode->getId()}));
     {
-        CaptureDiagnostics diagnostics;
+        CaptureDiagnostics diag;
         ownership.finalizeElements();
-        require(diagnostics.text().find("outside its instance") != std::string::npos,
+        require(diag.text().find("outside its instance") != std::string::npos,
                 "cross-instance connectivity did not emit a diagnostic");
     }
     require(aNode->x() == 0. && bNode->x() == 10., "instance placement changed a foreign node");
@@ -446,21 +446,21 @@ void assemblyVtk(const fs::path& path, const fs::path& build) {
     require(!element(*model.modelGeometryPart(), 900).section() && element(*model.assembly().geometryPart(), 900).section(),
             "section was bound to the wrong element with an identical label");
 
-    FemModle programmatic;
-    auto& instance = programmatic.createInstance("I", "P");
+    FemModle progModel;
+    auto& instance = progModel.createInstance("I", "P");
     instance.setTranslation(3., 0., 0.);
     const double center[] = {3., 0., 0.};
     const double axis[] = {0., 0., 1.};
     instance.setRotation(center, axis, 90.);
-    Node* node = programmatic.addNode(1, 2., 0., 0., 101, instance.part());
-    programmatic.finalizeElements();
+    Node* node = progModel.addNode(1, 2., 0., 0., 101, instance.part());
+    progModel.finalizeElements();
     require(instance.findNode(101) == node && std::abs(node->x() - 3.) < 1e-12 &&
             node->y() == 2. && node->part() == instance.part(),
             "finalizeElements did not place programmatically created instance geometry");
-    require(programmatic.addNode(1, 4., 0., 0., 101, instance.part()) == node,
+    require(progModel.addNode(1, 4., 0., 0., 101, instance.part()) == node,
             "updating an instance node changed its identity");
-    const auto* added = programmatic.addNode(2, 1., 2., 0., 102, instance.part());
-    programmatic.finalizeElements();
+    const auto* added = progModel.addNode(2, 1., 2., 0., 102, instance.part());
+    progModel.finalizeElements();
     require(node->inputCoordinates()[0] == 4. && std::abs(node->x() - 3.) < 1e-12 && node->y() == 4. &&
             added->inputCoordinates()[1] == 2. && std::abs(added->x() - 1.) < 1e-12 &&
             std::abs(added->y() - 1.) < 1e-12,
@@ -492,50 +492,50 @@ void instanceValidation(const fs::path& fixtures) {
     require(a && a->x() == 11. && b && b->x() == 21.,
             "invalid instances interfered with valid instance placement");
 
-    FemModle invalidSection;
+    FemModle badSec;
     {
-        CaptureDiagnostics diagnostics;
-        require(!invalidSection.loadFromInp((fixtures / "invalid_section.inp").string()) &&
-                diagnostics.text().find("ELSET 'BASE' in 'P@A' has unresolved INP reference 'UNDEFINED'") !=
-                    std::string::npos && !element(*invalidSection.assembly().findInstance("A")->part(), 7).section(),
+        CaptureDiagnostics diag;
+        require(!badSec.loadFromInp((fixtures / "invalid_section.inp").string()) &&
+                diag.text().find("ELSET 'BASE' in 'P@A' has unresolved INP reference 'UNDEFINED'") !=
+                    std::string::npos && !element(*badSec.assembly().findInstance("A")->part(), 7).section(),
                 "section was bound to an incomplete ELSET");
     }
 
-    FemModle invalidConnector;
-    load(invalidConnector, fixtures / "assembly_vtk.inp");
-    invalidConnector.assembly().findInstance("A")->part()->createElementSet("LINK").addUnresolvedReference("UNDEFINED");
+    FemModle badConn;
+    load(badConn, fixtures / "assembly_vtk.inp");
+    badConn.assembly().findInstance("A")->part()->createElementSet("LINK").addUnresolvedReference("UNDEFINED");
     try {
-        invalidConnector.run();
+        badConn.run();
         throw std::logic_error("connector DOFs were assigned using an incomplete ELSET");
     } catch (const std::runtime_error& error) {
         require(std::string_view(error.what()).find("ELSET 'LINK' in 'P@A' has unresolved INP reference 'UNDEFINED'") !=
                     std::string_view::npos, "wrong diagnostic for incomplete connector ELSET");
     }
-    requireUnnumbered(invalidConnector);
+    requireUnnumbered(badConn);
 
-    FemModle missingConnector;
-    load(missingConnector, fixtures / "assembly_vtk.inp");
-    missingConnector.assembly().findInstance("A")->part()->createElementSet("LINK").add(999);
+    FemModle noConn;
+    load(noConn, fixtures / "assembly_vtk.inp");
+    noConn.assembly().findInstance("A")->part()->createElementSet("LINK").add(999);
     try {
-        missingConnector.run();
+        noConn.run();
         throw std::logic_error("connector DOFs were assigned using an ELSET with a missing element");
     } catch (const std::runtime_error& error) {
         require(std::string_view(error.what()).find("references missing INP element 999") != std::string_view::npos,
                 "missing connector label diagnostic did not name the missing element");
     }
-    requireUnnumbered(missingConnector);
+    requireUnnumbered(noConn);
 
-    FemModle missingSection;
-    load(missingSection, fixtures / "instances.inp");
-    missingSection.assembly().findInstance("B")->part()->createElementSet("BASE").add(999);
+    FemModle noSec;
+    load(noSec, fixtures / "instances.inp");
+    noSec.assembly().findInstance("B")->part()->createElementSet("BASE").add(999);
     try {
-        missingSection.finalizeElements();
+        noSec.finalizeElements();
         throw std::logic_error("section was assigned using an ELSET with a missing element");
     } catch (const std::runtime_error& error) {
         require(std::string_view(error.what()).find("references missing INP element 999") != std::string_view::npos,
                 "invalid section diagnostic did not name the missing element");
     }
-    for (const auto* cell : missingSection.elements())
+    for (const auto* cell : noSec.elements())
         require(!cell->section() && cell->numIntegrationPoints() == 0,
                 "failed section validation left a partially initialized model");
 
@@ -543,11 +543,11 @@ void instanceValidation(const fs::path& fixtures) {
              std::pair{"unclosed_instance.inp", "missing *END INSTANCE"},
              std::pair{"duplicate_assembly.inp", "multiple *ASSEMBLY blocks"},
              std::pair{"assembly_in_step.inp", "outside geometry blocks and analysis steps"}}) {
-        FemModle invalidGeometry;
-        CaptureDiagnostics diagnostics;
-        require(!invalidGeometry.loadFromInp((fixtures / filename).string()) &&
-                diagnostics.text().find(expected) != std::string::npos &&
-                invalidGeometry.numNodes() == 0 && invalidGeometry.assembly().instances().empty(),
+        FemModle badGeom;
+        CaptureDiagnostics diag;
+        require(!badGeom.loadFromInp((fixtures / filename).string()) &&
+                diag.text().find(expected) != std::string::npos &&
+                badGeom.numNodes() == 0 && badGeom.assembly().instances().empty(),
                 "malformed geometry reached the model before block validation");
     }
 }
@@ -620,9 +620,9 @@ void lifecycleIteration(const fs::path& fixtures) {
     const auto& original = element(part, 1);
     auto& failing = part.addElement(std::make_unique<FailingIntegrationElement>(2, original.nodeIds()));
     model.findElementSet("ALL")->add(2);
-    CaptureDiagnostics diagnostics;
+    CaptureDiagnostics diag;
     model.finalizeElements();
-    require(diagnostics.text().find("injected integration failure") != std::string::npos,
+    require(diag.text().find("injected integration failure") != std::string::npos,
             "integration exception did not reach the recovery path");
     require(failing.topologyBound() && failing.numIntegrationPoints() == 0 &&
             original.numIntegrationPoints() == 4 && original.integrationPointsValid(),

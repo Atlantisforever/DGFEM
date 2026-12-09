@@ -31,7 +31,7 @@ class FemModle;
 //   Node -> Part      part_       当前拓扑归属的 Part（回程指针，绑定/重建时刷新）
 //   Part -> Node      Part::nodeStore_（拥有）/ declaredNodes_、nodes_（指针视图）
 //   FemModle -> Node  FemModle::nodeStore_（拥有模型/Assembly 直属节点）/ nodes_（全模型视图）
-//   Node -> Instance  沿 owningPart_->instance() 追溯；实例网格节点由此定位到 *INSTANCE
+//   Node -> Instance  拓扑绑定后通过 Node::part() 再调用 Part::instance() 查找归属实例
 class Node {
 public:
     static constexpr int kDim = 3;                    // 空间维数
@@ -196,7 +196,7 @@ public:
     }
     double forceAccel(int comp) const;
 
-    // ---- 双向绑定：Node -> Element（反向邻接）----
+    // ---- 反向邻接到引用本节点的单元 ----
     const std::vector<Element*>& elements() const { return elements_; }
     int  numElements() const { return static_cast<int>(elements_.size()); }
     void addElement(Element* e);       // 去重
@@ -204,7 +204,7 @@ public:
     void clearElements() { elements_.clear(); }
     bool isConnectedTo(const Element* e) const;
 
-    // ---- 双向绑定：Node -> Part ----
+    // ---- 节点拓扑归属，实例节点可继续回查 Instance ----
     Part* part() const { return part_; }
     void  setPart(Part* p) { part_ = p; }
 

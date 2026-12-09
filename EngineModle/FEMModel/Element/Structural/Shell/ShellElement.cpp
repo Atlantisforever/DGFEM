@@ -153,10 +153,10 @@ double ShellElement::thicknessAtIntegrationPoint(int gaussPointIndex) const {
 }
 
 std::vector<double> ShellElement::layerThicknessesAtIntegrationPoint(int gaussPointIndex) const {
-    const double totalThickness = thicknessAtIntegrationPoint(gaussPointIndex);
+    const double totalThk = thicknessAtIntegrationPoint(gaussPointIndex);
     const auto* shell = dynamic_cast<const ShellSection*>(section());
-    if (!shell) return {totalThickness};
-    return shell->layerThicknessesForTotal(totalThickness);
+    if (!shell) return {totalThk};
+    return shell->layerThicknessesForTotal(totalThk);
 }
 
 } // namespace DGFEM

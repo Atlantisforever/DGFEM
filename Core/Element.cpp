@@ -293,27 +293,27 @@ std::optional<ElementDofLayout> Element::dofLayout(const Section* section) const
     if (baseLayout) return baseLayout;
 
     // 当前登记的热—结构壳单元需要截面信息来确定厚度方向温度自由度。
-    const bool structuralTemperature = type() == "S3T" || type() == "S3RT" ||
+    const bool structTemp = type() == "S3T" || type() == "S3RT" ||
                                        type() == "S4T" || type() == "S4RT" ||
                                        type() == "S8RT";
-    if (!structuralTemperature) return std::nullopt;
+    if (!structTemp) return std::nullopt;
 
     // 防止单元名称与实际连接节点数不一致时生成错误的局部布局。
-    const int expectedNodeCount = type() == "S3T" || type() == "S3RT" ? 3 :
+    const int nExpNodes = type() == "S3T" || type() == "S3RT" ? 3 :
                                   type() == "S4T" || type() == "S4RT" ? 4 : 8;
-    if (numNodes() != expectedNodeCount) return std::nullopt;
+    if (numNodes() != nExpNodes) return std::nullopt;
 
     // 温度自由度数量由壳截面的厚度方向积分点数决定，而不是固定为一个温度 DOF。
     if (!section)
         throw std::runtime_error("Thermally coupled structural element " + type() +
                              " requires a section defining temperature DOFs");
 
-    int temperatureCount = 0;
+    int nTemp = 0;
     try {
-        const auto sectionTemperatureCount = section->sectionTemperatureDofCount();
-        if (!sectionTemperatureCount)
+        const auto nSecTemp = section->sectionTemperatureDofCount();
+        if (!nSecTemp)
             throw std::logic_error("section does not define thickness temperature DOFs");
-        temperatureCount = *sectionTemperatureCount;
+        nTemp = *nSecTemp;
     } catch (const std::exception& error) {
         throw std::runtime_error("Thermally coupled structural element " + type() +
                              " has an invalid thermal section: " + error.what());
@@ -322,20 +322,21 @@ std::optional<ElementDofLayout> Element::dofLayout(const Section* section) const
     // S8RT 的机械自由度覆盖全部节点，但温度自由度只在前四个角点激活；
     // S3T、S3RT、S4T、S4RT 的温度自由度则覆盖所有节点。
     const std::size_t nodeCount = static_cast<std::size_t>(numNodes());
-    const bool cornerTemperaturesOnly = type() == "S8RT";
-    const std::size_t temperatureNodeCount =
-        cornerTemperaturesOnly ? std::size_t{4} : nodeCount;
+    // S8RT 的截面温度自由度只分配给角节点。
+    const bool cornerOnly = type() == "S8RT";
+    const std::size_t nTempNodes =
+        cornerOnly ? std::size_t{4} : nodeCount;
 
     // 按局部节点顺序组织单元向量：先放该节点的机械分量，再放其厚度温度分量。
     ElementDofLayout layout;
     layout.entries.reserve(nodeCount * Node::kNDof +
-                           temperatureNodeCount * static_cast<std::size_t>(temperatureCount));
+                           nTempNodes * static_cast<std::size_t>(nTemp));
     for (std::size_t localNode = 0; localNode < nodeCount; ++localNode) {
         for (int component = 0; component < Node::kNDof; ++component)
             layout.entries.push_back({localNode, component});
 
-        if (localNode >= temperatureNodeCount) continue;
-        for (int point = 0; point < temperatureCount; ++point)
+        if (localNode >= nTempNodes) continue;
+        for (int point = 0; point < nTemp; ++point)
             layout.entries.push_back({localNode, Node::kDofTemperature + point});
     }
     return layout;
@@ -367,6 +368,10 @@ const char* Element::categoryName(Category category) {
 
 std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat) {
     const size_t count = numGaussPoints_ > 0 ? static_cast<size_t>(numGaussPoints_) : size_t{0};
+    return allocateIntegrationPoints(mat, count);
+}
+
+std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat, std::size_t count) {
     clearIntegrationPoints();
     integrationPoints_.reserve(count);
     try {
@@ -420,7 +425,7 @@ void Element::getIntForce(const Step& /*step*/, TimeControl* clock) const {
         if (!point) throw std::runtime_error("invalid committed integration point");
 
         // 预留：由节点运动计算变形度量 D、F 和 E。
-        // 预留：更新积分点的试算应变、应力和材料历史变量，增量验收后提交。
+        // 预留：在单元自己的积分点上更新应变、应力和材料历史变量。
         // 预留：计算 B 和积分测度，将 Bᵀσ w |J| 累加到等效内力。
         // 预留：读取 step.bulkViscosity()，由半步速度计算变形率。
         // 按单元公式积分人工黏性贡献，将等效阻尼力或力矩累加到 dampForce。
@@ -592,9 +597,9 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
         (t == "S8RT" && nn == 8)) {
         const Spec spec = specFor(t, nn);
         const bool reduced = t == "S4RT" || t == "S8RT";
-        const int inPlaneIntegrationPoints = t == "S4RT" ? 1 : spec.numGauss;
+        const int nPlanePts = t == "S4RT" ? 1 : spec.numGauss;
         return std::make_unique<ShellElement>(id, t, nodeIds, spec.vtkType,
-                                               inPlaneIntegrationPoints, reduced);
+                                               nPlanePts, reduced);
     }
     if (t == "CPS4" && nn == 4)
         return std::make_unique<CPS4>(id, nodeIds);

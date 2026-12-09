@@ -4,18 +4,22 @@
 
 namespace DGFEM {
 
-// Abaqus *PLASTIC material shell for phase 3 model construction.
-// Plastic evolution is intentionally deferred. The class preserves the
-// material family and allocates a polymorphic integration-point state.
+// Rate-independent J2 plasticity with tabular isotropic hardening in plane stress.
 class PlasticMaterial : public Material {
 public:
-    explicit PlasticMaterial(std::string name);
+    explicit PlasticMaterial(std::string name, std::vector<std::array<double, 2>> hardening = {});
 
     std::string kind() const override { return "PLASTIC"; }
-    int historySize() const override { return 1; }
+    // Equivalent plastic strain, in-plane plastic normal/engineering shear strains, and e33p.
+    int historySize() const override { return 5; }
+    bool supportsPlaneStress() const { return !hardening_.empty(); }
     std::array<double, 3> computeStress(const std::array<double, 3>& strain,
                                         MaterialPointState& state) const override;
     std::unique_ptr<MaterialPointState> createPointState() const override;
+
+private:
+    double yieldStress(double equivalentPlasticStrain) const;
+    std::vector<std::array<double, 2>> hardening_;
 };
 
 } // namespace DGFEM

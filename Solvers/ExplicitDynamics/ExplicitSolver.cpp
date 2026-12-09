@@ -164,16 +164,15 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
     // 第 3 步。节点用已装配的力与质量计算初始加速度。
     model.calcAccel();
     model.initAccelBC(clock);
-
-
-
     do {
         clock->updateTime();
 
         model.updataHalfVel(clock);
+
         model.applyHalfVBC(clock, step);
 
         model.updataDisp(clock);
+        //增加网格自适应算法功能
 
         model.getForce(step, clock);
         model.calcAccel();

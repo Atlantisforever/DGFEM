@@ -114,15 +114,56 @@ double Node::advanceDisp(double disp, double halfVel, double dt) noexcept {
     return disp + dt * halfVel;
 }
 
+namespace {
+using RotationVector = std::array<double, 3>;
+
+struct Quaternion {
+    double scalar;
+    RotationVector vector;
+};
+
+Quaternion rotationQuaternion(const RotationVector& rotation) {
+    const double angle = std::hypot(rotation[0], rotation[1], rotation[2]);
+    const double scale = angle < 1e-12 ? .5 : std::sin(.5 * angle) / angle;
+    return {std::cos(.5 * angle), {scale * rotation[0], scale * rotation[1], scale * rotation[2]}};
+}
+
+RotationVector composeRotation(const RotationVector& previous, const RotationVector& increment) {
+    // Angular velocity is expressed in the global frame, so the increment multiplies on the left.
+    const Quaternion q = rotationQuaternion(previous), p = rotationQuaternion(increment);
+    const auto& a = p.vector;
+    const auto& b = q.vector;
+    const double scalar = p.scalar * q.scalar - (a[0]*b[0] + a[1]*b[1] + a[2]*b[2]);
+    RotationVector vector{p.scalar*b[0] + q.scalar*a[0] + a[1]*b[2] - a[2]*b[1],
+                          p.scalar*b[1] + q.scalar*a[1] + a[2]*b[0] - a[0]*b[2],
+                          p.scalar*b[2] + q.scalar*a[2] + a[0]*b[1] - a[1]*b[0]};
+    const double norm = std::hypot(vector[0], vector[1], vector[2]);
+    const double sign = scalar < 0. ? -1. : 1.;
+    const double scale = sign * (norm < 1e-12 ? 2. : 2. * std::atan2(norm, std::abs(scalar)) / norm);
+    for (double& component : vector) component *= scale;
+    return vector;
+}
+}
+
 void Node::updateDisp(double dt, bool nlgeom) {
-    for (int comp = 0; comp < kNDof; ++comp) {
+    const int additive = nlgeom ? kNDofTrans : kNDof;
+    for (int comp = 0; comp < additive; ++comp) {
         if (!activeMechDof(comp)) continue;
-        const double halfVel = dofVelHalf(comp);
-        if (nlgeom && comp >= kDofRx && halfVel != 0.0) {
-            throw std::runtime_error("finite rotations require a configuration update implementation");
-        }
-        setMechDisp(comp, advanceDisp(dof(comp), halfVel, dt));
+        setMechDisp(comp, advanceDisp(dof(comp), dofVelHalf(comp), dt));
     }
+    if (!nlgeom) return;
+
+    RotationVector previous{}, increment{};
+    for (int c = 0; c < kNDofRot; ++c) {
+        if (!activeMechDof(kDofRx + c)) continue;
+        previous[c] = rot(c);
+        increment[c] = dt * angVelHalf(c);
+    }
+    if (increment == RotationVector{}) return;
+    if (!activeMechDof(kDofRx) || !activeMechDof(kDofRy) || !activeMechDof(kDofRz))
+        throw std::runtime_error("finite rotations require all three rotational DOFs at node " + std::to_string(id_));
+    const RotationVector next = composeRotation(previous, increment);
+    for (int c = 0; c < kNDofRot; ++c) setMechDisp(kDofRx + c, next[c]);
 }
 
 void Node::setMechDisp(int comp, double disp) {

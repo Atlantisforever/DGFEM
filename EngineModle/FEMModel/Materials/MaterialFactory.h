@@ -22,6 +22,7 @@ struct MaterialDefinition {
     std::optional<double> density;
     std::optional<std::array<double, 2>> elastic; // Young's modulus and Poisson ratio
     bool plastic = false;
+    std::vector<std::array<double, 2>> isotropicHardening; // yield stress, equivalent plastic strain
     std::optional<HyperelasticModel> hyperelastic;
     std::optional<SuperelasticParameters> superelastic;
 
