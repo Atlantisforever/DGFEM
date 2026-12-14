@@ -9,6 +9,7 @@ DGFEM/
 │  ├─ Section.h
 │  ├─ Part.h / Part.cpp
 │  ├─ Assembly.h / Assembly.cpp
+│  ├─ Instance.h / Instance.cpp
 │  ├─ Step.h / Step.cpp
 │  ├─ Solver.h / Solver.cpp
 │  └─ Reader_KeyFile.h / Reader_KeyFile.cpp
@@ -23,9 +24,10 @@ DGFEM/
 │     │  │
 │     │  ├─ Continuum/
 │     │  │  └─ Solid/
-│     │  │     ├─ 2D/
-│     │  │     ├─ 3D/
-│     │  │     └─ Axisymmetric/
+│     │  │     ├─ 2D/          （含 CPEG 广义平面应变）
+│     │  │     ├─ 3D/          （含 C3D15、C3D8I、C3D8IH）
+│     │  │     ├─ Axisymmetric/
+│     │  │     └─ Cylindrical/ （CCL12、CCL24）
 │     │  │
 │     │  ├─ Thermal/
 │     │  │  ├─ ThermalElement.h
@@ -51,11 +53,13 @@ DGFEM/
 │     │  │  ├─ C3D4E.h / C3D4E.cpp
 │     │  │  ├─ C3D8P.h / C3D8P.cpp
 │     │  │  ├─ C3D10H.h / C3D10H.cpp
-│     │  │  └─ CPE4H.h / CPE4H.cpp
+│     │  │  ├─ CPE4H.h / CPE4H.cpp
+│     │  │  └─ Q3D8、Q3D8R、QEC3D8
 │     │  │
 │     │  ├─ Structural/
-│     │  │  ├─ Beam/
-│     │  │  ├─ Shell/
+│     │  │  ├─ Beam/           （含 PIPE31）
+│     │  │  ├─ Membrane/       （M3D 系列）
+│     │  │  ├─ Shell/          （含 SC6R、SC8R 连续体壳）
 │     │  │  └─ Rod/
 │     │  │
 │     │  └─ Special/
@@ -65,7 +69,8 @@ DGFEM/
 │     │     │  ├─ COH2D4.h / COH2D4.cpp
 │     │     │  ├─ COH2D6.h / COH2D6.cpp
 │     │     │  ├─ COH3D6.h / COH3D6.cpp
-│     │     │  └─ COH3D8.h / COH3D8.cpp
+│     │     │  ├─ COH3D8.h / COH3D8.cpp
+│     │     │  └─ COHAX4、COHAX4P
 │     │     ├─ Connector/
 │     │     │  └─ CONN3D2.h / CONN3D2.cpp
 │     │     ├─ Spring/

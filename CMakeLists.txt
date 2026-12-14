@@ -88,6 +88,7 @@ add_executable(DGFEM
     Core/MaterialPointState.cpp
     "EngineModle/FEMModel/Element/Continuum/Solid/2D/CPS4.cpp"
     EngineModle/FEMModel/Element/Structural/Shell/ShellElement.cpp
+    EngineModle/FEMModel/Element/Structural/Shell/S3R.cpp
     EngineModle/FEMModel/Element/Structural/Shell/S4R.cpp
     EngineModle/FEMModel/Element/Thermal/DC1D2.cpp
     EngineModle/FEMModel/Element/Thermal/DC2D4.cpp
@@ -179,6 +180,8 @@ add_executable(DGFEM
     Output/Output.cpp
     Output/VtkOutput.cpp
     Output/AbaqusOutput.cpp
+    Output/ExplicitStatus.cpp
+    Output/FieldOutputSchedule.cpp
     Output/OutputManager.cpp
     Solvers/ExplicitDynamics/ExplicitSolver.cpp
     Solvers/Static/StaticSolver.cpp
@@ -276,6 +279,15 @@ if(DGFEM_BUILD_SUPERELASTIC_TESTS)
     )
     target_include_directories(DGFEMSuperelasticTests PRIVATE ${DGFEM_SUPERELASTIC_INCLUDE_DIRS})
     add_test(NAME DGFEM.SuperelasticMaterialRead COMMAND DGFEMSuperelasticTests)
+endif()
+
+option(DGFEM_BUILD_S4R_VERIFICATION "Build the S4R explicit INP and CSV verification driver" OFF)
+if(DGFEM_BUILD_S4R_VERIFICATION)
+    get_target_property(DGFEM_S4R_SOURCES DGFEM SOURCES)
+    get_target_property(DGFEM_S4R_INCLUDE_DIRS DGFEM INCLUDE_DIRECTORIES)
+    list(REMOVE_ITEM DGFEM_S4R_SOURCES "doing/main.cpp")
+    add_executable(DGFEMS4RVerification tests/S4RVerification.cpp ${DGFEM_S4R_SOURCES})
+    target_include_directories(DGFEMS4RVerification PRIVATE ${DGFEM_S4R_INCLUDE_DIRS})
 endif()
 
 
