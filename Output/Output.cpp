@@ -6,12 +6,10 @@
 
 namespace DGFEM {
 
-bool Output::writeFrame(const FemModle& model, int frameIndex) const {
+bool Output::writeFrame(const FemModle& model, const OutputFrame& frame) const {
     (void)model;
-    // No solver runs yet (phase-2 rule: no solving), so there are no result
-    // fields to write; report clearly instead of failing.
-    std::cout << "[" << name() << "] frame " << frameIndex
-              << ": no solver results yet - skipped\n";
+    std::cout << "[" << name() << "] frame " << frame.index
+              << ": frame output is unavailable for this format\n";
     return true;
 }
 

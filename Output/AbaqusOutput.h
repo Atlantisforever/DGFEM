@@ -28,7 +28,7 @@ public:
                           const std::string& fileName) const override;
 
     // Result frames (.odb field frames) arrive with the solver stages.
-    bool writeFrame(const FemModle& model, int frameIndex) const override;
+    bool writeFrame(const FemModle& model, const OutputFrame& frame) const override;
 
     // NOTE: Future data members are to be added HERE in this class,
     // kept clearly separated in the section above.

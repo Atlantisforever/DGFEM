@@ -2,6 +2,7 @@
 
 #include "../../EngineModle/FEMModel/Boundary/BoundaryCondition.h"
 #include "../../EngineModle/FEMModel/FemModle.h"
+#include "../../Output/FieldOutputSchedule.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -153,17 +154,26 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
     if (!step.massScalings().empty() || !model.massScalings().empty()) {
         throw std::runtime_error("explicit mass scaling is not implemented");
     }
+    FieldOutputSchedule field(step);
+    clock->setMaxDt(step.maxTimeIncrement());
+    clock->setTimeMark(field.exactMark());
+    OutputManager& output = model.output();
 
     // Box 6.1 第 1 步。初始化本分析步的模型状态，并装配质量。
     model.initModelState(step);
     model.assembleMass();
 
     // 第 2 步。装配步初力，写入节点与首个稳定增量。
-    model.getForce(step, clock);
+    ExplicitStatus& status = output.explicitStatus();
+    const Element* critElem;
+    critElem = &model.getForce(step, clock);
+    status.beginStep(step, *clock);
+    status.writeRow(*clock, *critElem, model.kineticEnergy());
 
     // 第 3 步。节点用已装配的力与质量计算初始加速度。
     model.calcAccel();
     model.initAccelBC(clock);
+    output.writeFrame(model, step, *clock, field.initial());
     do {
         clock->updateTime();
 
@@ -174,7 +184,7 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
         model.updataDisp(clock);
         //增加网格自适应算法功能
 
-        model.getForce(step, clock);
+        critElem = &model.getForce(step, clock);
         model.calcAccel();
         model.applyAccelBC(clock);
 
@@ -190,14 +200,24 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
 
         // 第 13 步。处理输出，未到分析步终点则回到第 4 步。
         finished = clock->currentTime() >= clock->totalTime();
-        const int frequency = step.outputFrequency();
-        const bool timeFrame = clock->shouldOutput();
-        if (timeFrame || (frequency > 0 && clock->stepCount() % frequency == 0) ||
-            (finished && (frequency > 0 || clock->outputInterval() > 0.0))) {
+        const auto requests = field.advance(*clock, finished);
+        clock->setTimeMark(field.exactMark());
+        // 保留程序直接设置的旧回调节奏。INP 的 FIELD 请求各自按自己的间隔推进。
+        const bool legacy = step.outputRequests().empty();
+        const int frequency = legacy ? step.outputFrequency() : 0;
+        const bool timeFrame = legacy && clock->shouldOutput();
+        const bool outFrame = !requests.empty() || timeFrame ||
+                              (frequency > 0 && clock->stepCount() % frequency == 0) ||
+                              (legacy && finished && (frequency > 0 || clock->outputInterval() > 0.0));
+        if (outFrame) {
             if (timeFrame) {
                 clock->markOutput();
             }
             frameReady(model, step, energy);
+            output.writeFrame(model, step, *clock, requests);
+        }
+        if (status.due(*clock, outFrame, finished)) {
+            status.writeRow(*clock, *critElem, energy.kinetic);
         }
     } while (!finished);
 }

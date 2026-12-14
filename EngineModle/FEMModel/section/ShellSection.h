@@ -64,16 +64,17 @@ public:
     // NODAL THICKNESS 打开时，实际厚度由壳单元按形函数插值，不能只由此标量表示。
     double thickness() const override { return totalThickness(); }
     void setThickness(double t) { thickness_ = t; }
-    bool usesNodalThickness() const { return usesNodalThickness_; }
+    bool usesNodalThickness() const override { return usesNodalThickness_; }
     void setUsesNodalThickness(bool enabled = true) { usesNodalThickness_ = enabled; }
 
-    bool composite() const { return composite_; }
-    double offset() const { return offset_; }
+    bool composite() const override { return composite_; }
+    double offset() const override { return offset_; }
     void setOffset(double o) { offset_ = o; }
 
-    int integrationPointsThroughThickness() const { return integrationPointsThroughThickness_; }
+    int integrationPointsThroughThickness() const override { return integrationPointsThroughThickness_; }
     void setIntegrationPointsThroughThickness(int points);
     IntegrationRule integrationRule() const { return integrationRule_; }
+    bool usesSimpsonRule() const override { return integrationRule_ == IntegrationRule::Simpson; }
     void setIntegrationRule(IntegrationRule rule) { integrationRule_ = rule; }
     // Number of through-thickness temperature DOFs required by a thermal shell.
     int temperatureDofCount() const;
@@ -82,6 +83,7 @@ public:
     }
 
     const std::string& orientation() const { return orientation_; }
+    bool hasOrientation() const override { return !orientation_.empty(); }
     void setOrientation(std::string name) { orientation_ = std::move(name); }
 
     // 铺层指针视图（所有权在 layerStore_，调用方不负责释放）
@@ -93,7 +95,7 @@ public:
                     std::string orientation = {});
     double totalThickness() const;   // 复合壳为各层厚度之和，均质壳即 thickness_
     // 对 NODAL THICKNESS：将给定的节点插值总厚度按原铺层厚度比例缩放。
-    std::vector<double> layerThicknessesForTotal(double totalThickness) const;
+    std::vector<double> layerThicknessesForTotal(double totalThickness) const override;
 
 private:
     std::string elsetName_;

@@ -48,6 +48,7 @@
 #include "../EngineModle/FEMModel/Element/Structural/Rod/T3D2.h"
 #include "../EngineModle/FEMModel/Element/Structural/Rod/T3D3.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S3.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S3R.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S4.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S6.h"
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S8.h"
@@ -75,6 +76,11 @@
 
 namespace DGFEM {
 
+std::optional<std::array<std::array<double, 3>, 3>> Element::globalStress(int point) const {
+    (void)point;
+    return std::nullopt;
+}
+
 double Element::getTimeInc() const {
 
 
@@ -82,44 +88,60 @@ double Element::getTimeInc() const {
     return 0;
 }
 
-void Element::ComputeMass() const {
+const ElementDofLayout& Element::massInputs(const Material*& mat) const {
+    const Section* sec;
+
     if (!part_ || !part_->model() || !part_->model()->dofManager().ready()) {
         throw std::runtime_error("element mass requires an assembled DOF layout");
     }
 
     try {
-        const Section* section = this->section();
-        const Material* material = nullptr;
-        if (section) {
-            material = section->material();
-            if (!section->materialName().empty() && !material) {
-                throw std::runtime_error("unresolved material '" + section->materialName() + "'");
+        sec = section();
+        mat = nullptr;
+        if (sec) {
+            mat = sec->material();
+            if (!sec->materialName().empty() && !mat) {
+                throw std::runtime_error("unresolved material '" + sec->materialName() + "'");
             }
         }
         if (!integrationPointsValid() ||
-            (material && numGaussPoints() > 0 && integrationPoints().empty())) {
+            (mat && numGaussPoints() > 0 && integrationPoints().empty())) {
             throw std::runtime_error("missing or invalid material points");
         }
-
-        const ElementDofLayout& layout = part_->model()->dofManager().layout(*this);
-        const std::vector<double> local = explicitMass(layout, material);
-        if (local.size() != layout.entries.size()) {
-            throw std::runtime_error("mass size does not match the element DOF layout");
-        }
-
-        for (std::size_t i = 0; i < local.size(); ++i) {
-            const ElementDofLayout::Entry& entry = layout.entries[i];
-            Node& node = *nodes_[entry.nodeIndex];
-            node.addDofMass(entry.component, local[i]);
-        }
+        return part_->model()->dofManager().layout(*this);
     } catch (const std::exception& error) {
-        throw std::runtime_error("Part '" + part_->name() + "', element " +
-                                 std::to_string(getId()) + " (" + type() + "): " + error.what());
+        failMass(error.what());
     }
 }
 
-std::vector<double> Element::explicitMass(const ElementDofLayout&, const Material*) const {
-    throw std::runtime_error("explicit mass is unavailable for element type " + type());
+void Element::addNodalMass(const ElementDofLayout& layout, const std::vector<double>& mass) const {
+    std::size_t nDof;
+    const ElementDofEntry* entry;
+    Node* nd;
+
+    nDof = mass.size();
+    if (nDof != layout.entries.size()) {
+        throw std::runtime_error("mass size does not match the element DOF layout");
+    }
+    for (std::size_t i = 0; i < nDof; ++i) {
+        entry = &layout.entries[i];
+        nd = nodes_[entry->nodeIndex];
+        nd->addDofMass(entry->component, mass[i]);
+    }
+}
+
+void Element::failMass(const char* msg) const {
+    throw std::runtime_error("Part '" + part_->name() + "', element " +
+                             std::to_string(getId()) + " (" + type() + "): " + msg);
+}
+
+void Element::rejectMass() const {
+    const Material* mat;
+    std::string msg;
+
+    massInputs(mat);
+    msg = "explicit mass is unavailable for element type " + type();
+    failMass(msg.c_str());
 }
 
 Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
@@ -407,7 +429,7 @@ void Element::getIntForce(const Step& /*step*/, TimeControl* clock) const {
     disp.reserve(count);
     vel.reserve(count);
     halfVel.reserve(count);
-    for (const ElementDofLayout::Entry& entry : layout.entries) {
+    for (const ElementDofEntry& entry : layout.entries) {
         const Node& node = *nodes_[entry.nodeIndex];
         const int comp = entry.component;
         const Node::DofMotion motion = node.Motion(comp);
@@ -433,7 +455,7 @@ void Element::getIntForce(const Step& /*step*/, TimeControl* clock) const {
 
     // 积分完成后，分别将内力和阻尼力累加到节点的对应自由度。
     for (std::size_t i = 0; i < count; ++i) {
-        const ElementDofLayout::Entry& entry = layout.entries[i];
+        const ElementDofEntry& entry = layout.entries[i];
         Node& node = *nodes_[entry.nodeIndex];
         node.addIntForce(entry.component, intForce[i]);
         node.addDampForce(entry.component, dampForce[i]);
@@ -628,6 +650,7 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
     if (t == "T3D2" && nn == 2) return std::make_unique<T3D2>(id, nodeIds);
     if (t == "T3D3" && nn == 3) return std::make_unique<T3D3>(id, nodeIds);
     if (t == "S3" && nn == 3) return std::make_unique<S3>(id, nodeIds);
+    if (t == "S3R" && nn == 3) return std::make_unique<S3R>(id, nodeIds);
     if (t == "S6" && nn == 6) return std::make_unique<S6>(id, nodeIds);
     if (t == "S8" && nn == 8) return std::make_unique<S8>(id, nodeIds);
     if (t == "S8R" && nn == 8) return std::make_unique<S8R>(id, nodeIds);

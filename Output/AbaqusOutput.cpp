@@ -17,9 +17,9 @@ bool AbaqusOutput::writeInitialMesh(const FemModle& model,
     return true;
 }
 
-bool AbaqusOutput::writeFrame(const FemModle& model, int frameIndex) const {
+bool AbaqusOutput::writeFrame(const FemModle& model, const OutputFrame& frame) const {
     (void)model;
-    std::cout << "[" << name() << "] frame " << frameIndex
+    std::cout << "[" << name() << "] frame " << frame.index
               << ": not implemented until the solver stages - skipped\n";
     return true;
 }

@@ -4,6 +4,7 @@
 #include "AbaqusOutput.h"
 
 #include <utility>
+#include <stdexcept>
 
 namespace DGFEM {
 
@@ -29,8 +30,14 @@ bool OutputManager::writeInitialMesh(const FemModle& model,
     return vtk_ ? vtk_->writeInitialMesh(model, fileName) : false;
 }
 
-bool OutputManager::writeFrame(const FemModle& model, int frameIndex) const {
-    return vtk_ ? vtk_->writeFrame(model, frameIndex) : false;
+void OutputManager::writeFrame(const FemModle& model, const Step& step, const TimeControl& time,
+                               const std::vector<const OutputRequest*>& requests) {
+    if (!frames_ || requests.empty()) return;
+    const OutputFrame frame{nextFrame_, step, time, requests};
+    if (!vtk_->writeFrame(model, frame)) {
+        throw std::runtime_error("could not write VTK result frame " + std::to_string(frame.index));
+    }
+    ++nextFrame_;
 }
 
 } // namespace DGFEM

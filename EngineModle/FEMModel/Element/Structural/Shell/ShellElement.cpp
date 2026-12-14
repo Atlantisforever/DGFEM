@@ -3,7 +3,6 @@
 #include "../../../../../Core/Section.h"
 #include "../../../../../Core/MaterialPointState.h"
 #include "../../../../../Core/Node.h"
-#include "../../../section/ShellSection.h"
 
 #include <cmath>
 #include <optional>
@@ -86,62 +85,59 @@ double ShellElement::sectionThickness() const {
 }
 
 double ShellElement::thicknessAt(double xi, double eta) const {
-    if (const Section* sec = section()) {
-        if (const auto* sh = dynamic_cast<const ShellSection*>(sec)) {
-            if (!sh->usesNodalThickness()) return sh->totalThickness();
-            if (!topologyBound())
-                throw std::logic_error("Cannot interpolate shell thickness before topology binding");
+    const Section* sec = section();
+    if (!sec || sec->integrationPointsThroughThickness() <= 0) return 1.0;
+    if (!sec->usesNodalThickness()) return sec->thickness();
+    if (!topologyBound())
+        throw std::logic_error("Cannot interpolate shell thickness before topology binding");
 
-            std::vector<double> shape(static_cast<std::size_t>(numNodes()), 0.0);
-            if (numNodes() == 3) {
-                shape = {1.0 - xi - eta, xi, eta};
-            } else if (numNodes() == 6) {
-                const double l1 = 1.0 - xi - eta;
-                const double l2 = xi;
-                const double l3 = eta;
-                shape = {l1 * (2.0 * l1 - 1.0),
-                         l2 * (2.0 * l2 - 1.0),
-                         l3 * (2.0 * l3 - 1.0),
-                         4.0 * l1 * l2,
-                         4.0 * l2 * l3,
-                         4.0 * l3 * l1};
-            } else if (numNodes() == 4) {
-                shape = {0.25 * (1.0 - xi) * (1.0 - eta),
-                         0.25 * (1.0 + xi) * (1.0 - eta),
-                         0.25 * (1.0 + xi) * (1.0 + eta),
-                         0.25 * (1.0 - xi) * (1.0 + eta)};
-            } else if (numNodes() == 8) {
-                shape = {
-                    -0.25 * (1.0 - xi) * (1.0 - eta) * (1.0 + xi + eta),
-                    -0.25 * (1.0 + xi) * (1.0 - eta) * (1.0 - xi + eta),
-                    -0.25 * (1.0 + xi) * (1.0 + eta) * (1.0 - xi - eta),
-                    -0.25 * (1.0 - xi) * (1.0 + eta) * (1.0 + xi - eta),
-                    0.5 * (1.0 - xi * xi) * (1.0 - eta),
-                    0.5 * (1.0 + xi) * (1.0 - eta * eta),
-                    0.5 * (1.0 - xi * xi) * (1.0 + eta),
-                    0.5 * (1.0 - xi) * (1.0 - eta * eta)};
-            } else {
-                throw std::logic_error("NODAL THICKNESS interpolation is unsupported for shell type " +
-                                       type());
-            }
-
-            double thickness = 0.0;
-            for (int a = 0; a < numNodes(); ++a) {
-                const Node* nd = node(a);
-                const auto nodalValue = nd ? nd->nodalThickness() : std::nullopt;
-                if (!nodalValue)
-                    throw std::logic_error("NODAL THICKNESS is missing at node " +
-                                           std::to_string(nodeId(a)) + " of shell element " +
-                                           std::to_string(getId()));
-                thickness += shape[static_cast<std::size_t>(a)] * *nodalValue;
-            }
-            if (!std::isfinite(thickness) || thickness <= 0.0)
-                throw std::domain_error("Interpolated shell thickness is not positive and finite for element " +
-                                        std::to_string(getId()));
-            return thickness;
-        }
+    std::vector<double> shape(static_cast<std::size_t>(numNodes()), 0.0);
+    if (numNodes() == 3) {
+        shape = {1.0 - xi - eta, xi, eta};
+    } else if (numNodes() == 6) {
+        const double l1 = 1.0 - xi - eta;
+        const double l2 = xi;
+        const double l3 = eta;
+        shape = {l1 * (2.0 * l1 - 1.0),
+                 l2 * (2.0 * l2 - 1.0),
+                 l3 * (2.0 * l3 - 1.0),
+                 4.0 * l1 * l2,
+                 4.0 * l2 * l3,
+                 4.0 * l3 * l1};
+    } else if (numNodes() == 4) {
+        shape = {0.25 * (1.0 - xi) * (1.0 - eta),
+                 0.25 * (1.0 + xi) * (1.0 - eta),
+                 0.25 * (1.0 + xi) * (1.0 + eta),
+                 0.25 * (1.0 - xi) * (1.0 + eta)};
+    } else if (numNodes() == 8) {
+        shape = {
+            -0.25 * (1.0 - xi) * (1.0 - eta) * (1.0 + xi + eta),
+            -0.25 * (1.0 + xi) * (1.0 - eta) * (1.0 - xi + eta),
+            -0.25 * (1.0 + xi) * (1.0 + eta) * (1.0 - xi - eta),
+            -0.25 * (1.0 - xi) * (1.0 + eta) * (1.0 + xi - eta),
+            0.5 * (1.0 - xi * xi) * (1.0 - eta),
+            0.5 * (1.0 + xi) * (1.0 - eta * eta),
+            0.5 * (1.0 - xi * xi) * (1.0 + eta),
+            0.5 * (1.0 - xi) * (1.0 - eta * eta)};
+    } else {
+        throw std::logic_error("NODAL THICKNESS interpolation is unsupported for shell type " +
+                               type());
     }
-    return 1.0;
+
+    double thickness = 0.0;
+    for (int a = 0; a < numNodes(); ++a) {
+        const Node* nd = node(a);
+        const auto nodalValue = nd ? nd->nodalThickness() : std::nullopt;
+        if (!nodalValue)
+            throw std::logic_error("NODAL THICKNESS is missing at node " +
+                                   std::to_string(nodeId(a)) + " of shell element " +
+                                   std::to_string(getId()));
+        thickness += shape[static_cast<std::size_t>(a)] * *nodalValue;
+    }
+    if (!std::isfinite(thickness) || thickness <= 0.0)
+        throw std::domain_error("Interpolated shell thickness is not positive and finite for element " +
+                                std::to_string(getId()));
+    return thickness;
 }
 
 double ShellElement::thicknessAtIntegrationPoint(int gaussPointIndex) const {
@@ -154,9 +150,9 @@ double ShellElement::thicknessAtIntegrationPoint(int gaussPointIndex) const {
 
 std::vector<double> ShellElement::layerThicknessesAtIntegrationPoint(int gaussPointIndex) const {
     const double totalThk = thicknessAtIntegrationPoint(gaussPointIndex);
-    const auto* shell = dynamic_cast<const ShellSection*>(section());
-    if (!shell) return {totalThk};
-    return shell->layerThicknessesForTotal(totalThk);
+    const Section* sec = section();
+    if (!sec) return {totalThk};
+    return sec->layerThicknessesForTotal(totalThk);
 }
 
 } // namespace DGFEM

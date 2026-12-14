@@ -214,7 +214,9 @@ private:
     friend class DofManager;
     friend class FemModle;
     friend class Part;
-    void swapMass(Mass& mass) noexcept { mass_.swap(mass); }
+    void swapMass(Mass& mass) noexcept {
+        mass_.swap(mass);
+    }
     void sumForce(int comp) noexcept;
     void setGlobalDof(int component, int globalDof) noexcept {
         const auto index = static_cast<std::size_t>(component);

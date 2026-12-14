@@ -11,6 +11,7 @@
 namespace DGFEM {
 
 class MaterialPointState;
+struct MaterialPointKinematics;
 
 // Retained Abaqus material keyword input. This keeps source properties available
 // even when the current constitutive implementation does not evaluate them yet.
@@ -57,6 +58,21 @@ public:
     virtual std::array<double, 3> computeStress(const std::array<double, 3>& strain,
                                                 MaterialPointState& state) const = 0;
 
+    // 显式壳本构入口。派生材料可使用应变率、增量运动学和时间更新此积分点。
+    virtual std::array<double, 3> updateMatPoint(const MaterialPointKinematics& kin,
+                                                 MaterialPointState& state) const;
+
+    // 壳单元支持的各向同性平面应力响应，包括由截面应力恢复厚度对数应变。
+    virtual bool supportsPlaneStress() const { return false; }
+    // 三维应力采用 [11,22,33,12,13,23]，剪应变采用工程分量。
+    virtual bool supportsSolidStress() const { return false; }
+    virtual void updateSolidPoint(const MaterialPointKinematics& kin,
+                                  MaterialPointState& trial) const;
+    virtual double thicknessLogStrain(const std::array<double, 3>& stress,
+                                      const MaterialPointState&) const {
+        return -poisson() * (stress[0] + stress[1]) / young();
+    }
+
     // 多态工厂：创建与本材料匹配的积分点状态
     // （默认返回基类状态；弹性/塑性等派生材料重载返回各自的积分点状态子类）
     virtual std::unique_ptr<MaterialPointState> createPointState() const;
@@ -71,6 +87,12 @@ public:
     }
 
 protected:
+    // 平面应力客观增量的弹性预测，同时累加积分点的客观总应变。
+    std::array<double, 3> planeElasticTrial(const MaterialPointKinematics& kin,
+                                            MaterialPointState& state) const;
+    // 在正交切向基中旋转对称张量，数组第三个分量存放张量剪切量。
+    static std::array<double, 3> rotatePlaneTensor(const std::array<double, 3>& value, double angle);
+    void solidElasticPredictor(const MaterialPointKinematics& kin, MaterialPointState& trial) const;
     // ---- 全部数据（任何派生材料类不再持有数据成员）----
     std::string name_;
     std::vector<MaterialKeywordData> inputKeywords_; // 保留读取到的 Abaqus 材料关键字及原始数据

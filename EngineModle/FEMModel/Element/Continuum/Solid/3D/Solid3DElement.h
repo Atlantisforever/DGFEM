@@ -6,7 +6,7 @@ protected:
     Solid3DElement(int id, std::string type, const std::vector<int>& nodes,
                    int vtkType, int gauss, bool reduced = false)
         : GenericElement(id, std::move(type), nodes, 3, Category::Solid,
-                         vtkType, gauss) { setHourglassControl(reduced); }
+                         vtkType, gauss, reduced) { setHourglassControl(reduced); }
 };
 }
 

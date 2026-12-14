@@ -76,6 +76,7 @@ public:
 
     void initializeIntegrationPoints(const Material&) override {}
     double characteristicLength(const double*) const override { return 1.0; }
+    void ComputeMass() const override { rejectMass(); }
 
 private:
     int component_;

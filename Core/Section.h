@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace DGFEM {
 
@@ -49,6 +50,15 @@ public:
 
     // ---- 几何厚度：实体/梁截面默认 1.0，壳截面为总厚度 ----
     virtual double thickness() const { return 1.0; }
+
+    // 厚度积分点数为 0 表示该截面不提供壳厚度积分。
+    virtual int integrationPointsThroughThickness() const { return 0; }
+    virtual bool usesSimpsonRule() const { return false; }
+    virtual bool composite() const { return false; }
+    virtual bool hasOrientation() const { return false; }
+    virtual double offset() const { return 0.0; } // 参考面偏置与厚度之比
+    virtual bool usesNodalThickness() const { return false; }
+    virtual std::vector<double> layerThicknessesForTotal(double total) const { return {total}; }
 
     // 截面驱动的节点温度自由度数；热壳/热梁截面按各自厚度积分规则提供。
     virtual std::optional<int> sectionTemperatureDofCount() const { return std::nullopt; }

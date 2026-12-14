@@ -25,6 +25,7 @@ public:
 
     // ---- 行为接口（数据均继承自顶层基类）----
     void initializeIntegrationPoints(const Material& mat) override;
+    void ComputeMass() const override { rejectMass(); }
 
     // ---- 形函数与自然坐标导数 ----
     static std::array<double, kNumNodes> shape(double xi, double eta);

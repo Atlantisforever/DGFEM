@@ -106,12 +106,10 @@ int main(int argc, char** argv) {
     printBanner();
 
     // ---- Step 2: read the two command-line parameters ------------------------
-    // VTK output is opt-in. This prevents accidental files during ordinary
-    // input validation and batch tests.
-    // VS launch configurations often provide only the input path. Enable
-    // mesh verification by default, while -novtk remains an explicit opt-out
-    // for batch input-only tests.
+    // FIELD requests enable result frames by default. -vtk also writes the
+    // initial verification mesh, and -novtk disables both kinds of VTK files.
     bool writeVtk = false;
+    bool resultVtk = true;
     std::string inpPath;
     std::string vtkArg ;
 
@@ -120,13 +118,14 @@ int main(int argc, char** argv) {
         inpPath = argv[1];
     }
 
-    // argv[2] controls VTK output. Unknown flags are reported but do not
-    // change the safe default (no VTK file).
+    // argv[2] controls VTK output.
     if (argc > 2) {
         vtkArg = argv[2];
         if (vtkArg == "-vtk" || vtkArg == "--vtk") {
             writeVtk = true;
-        } else if (vtkArg != "-novtk" && vtkArg != "--no-vtk") {
+        } else if (vtkArg == "-novtk" || vtkArg == "--no-vtk") {
+            resultVtk = false;
+        } else {
             std::cerr << "Unknown VTK flag: " << vtkArg
                       << " (use -vtk or -novtk)\n";
         }
@@ -180,14 +179,15 @@ int main(int argc, char** argv) {
     // The file goes to the inp file's directory so the read can be verified
     // in place; name = <inp stem>_initial.vtk. Skipped entirely when the
     // control variable writeVtk is false (nothing is written then).
+    const auto& inp = model.inputFilePath();
+    const std::filesystem::path vtkDir = inp.parent_path();
+    model.output().setOutputDir(vtkDir.string());
+    model.output().enableFrames(resultVtk);
     if (writeVtk) {
 
-        const auto& inp = model.inputFilePath();
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
         // Keep the verification file beside the input deck so that the INP
         // file and its generated VTK representation stay together.
-        const std::filesystem::path vtkDir = inp.parent_path();
-        model.output().setOutputDir(vtkDir.string());
         // Routed through the Output hierarchy: OutputManager -> VtkOutput.
         if (model.output().writeInitialMesh(model, vtkName)) {
             std::cout << "[main] VTK written: "

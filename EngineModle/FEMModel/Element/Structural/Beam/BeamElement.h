@@ -11,6 +11,7 @@ public:
                 int vtkType, int numGaussPoints);
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
+    void ComputeMass() const override { rejectMass(); }
 };
 
 } // namespace DGFEM

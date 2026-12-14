@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace DGFEM {
@@ -43,6 +44,7 @@ public:
 
     // 派生类标识（供需要时经 dynamic_cast 之外的轻量路径区分状态种类）
     virtual const char* stateKind() const { return "MaterialPointState"; }
+    virtual std::optional<double> equivalentPlasticStrain() const { return std::nullopt; }
 
     // 分配历史变量存储（数量由材料约定）；重复调用按新尺寸清零重建
     void setHistorySize(int n) { history_.assign(n > 0 ? static_cast<size_t>(n) : size_t{0}, 0.0); }

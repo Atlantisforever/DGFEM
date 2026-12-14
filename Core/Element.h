@@ -140,6 +140,8 @@ public:
     }
     // 校验积分点指针仍属于本单元且索引未错配。
     bool integrationPointsValid() const;
+    // 查询指定积分点在整体坐标下的 Cauchy 应力。由具体单元解释其存储分量和局部基。
+    virtual std::optional<std::array<std::array<double, 3>, 3>> globalStress(int point) const;
 
     // 建立积分点及其材料状态（派生类实现各自的积分方案）
     virtual void initializeIntegrationPoints(const Material& mat) = 0;
@@ -153,17 +155,23 @@ public:
     // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
 
-    // 校验单元状态，计算并装配节点平动质量和转动惯量。
-    void ComputeMass() const;
-    // 派生单元按自身的集中规则返回局部质量，顺序与 layout 一致。
-    virtual std::vector<double> explicitMass(const ElementDofLayout& layout,
-                                             const Material* material) const;
+    // 显式质量入口，由派生单元实现各自的质量算法。
+    virtual void ComputeMass() const = 0;
     virtual double getTimeInc() const;
+    virtual double getTimeInc(const Step&, const TimeControl&) const { return getTimeInc(); }
     virtual void getIntForce(const Step& step, TimeControl* clock) const;
     virtual void getExtForce(const DistributedLoad& load, const std::string& face,
                              double magnitude, bool nlgeom) const;
 
 protected:
+    // 校验质量组装所需的布局、材料和积分点，返回本单元的自由度布局。
+    const ElementDofLayout& massInputs(const Material*& mat) const;
+    // 按局部自由度布局，把已算好的质量和惯量累加到节点。
+    void addNodalMass(const ElementDofLayout& layout, const std::vector<double>& mass) const;
+    [[noreturn]] void failMass(const char* msg) const;
+    // 供尚未实现显式质量算法的派生单元报告错误。
+    [[noreturn]] void rejectMass() const;
+
     // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成
     // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
     // 供派生类补充几何/积分信息（自然坐标、权重、detJ）

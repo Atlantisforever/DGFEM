@@ -73,8 +73,8 @@ public:
     void assembleMass();
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
-    // 装配节点力。单元在求内力时更新各自的积分点状态。
-    void getForce(const Step& step, TimeControl* clock);
+    // 装配节点力并返回给出最小稳定增量的单元。各单元在求内力时更新积分点状态。
+    const Element& getForce(const Step& step, TimeControl* clock);
     void getExtForce(const Step& step, TimeControl* clock);
     void calcAccel();
     // 由首个半步的给定运动反算受约束自由度的步初加速度。
@@ -88,6 +88,7 @@ public:
     // 在写入步末速度前，由相邻整点速度更新受约束自由度的加速度。
     void applyAccelBC(const TimeControl* clock);
     void updataVel(const TimeControl* clock);
+    double kineticEnergy() const { return calcKinetic(nullptr); }
     ModelEnergy checkEnergy();
     void calcTrialAccel(std::vector<double>& accel) const;
     // 下标从 0 开始，与求解器的全局自由度向量一致。
@@ -153,6 +154,8 @@ public:
     const std::map<std::string, ElementSet>& elementSets() const { return sets_.elementSets(); }
     std::vector<const Node*> resolveNodeSet(const NodeSet& set) const;
     std::vector<const Node*> resolveNodeTarget(const std::string& target, const Step* step = nullptr) const;
+    std::vector<const Element*> resolveElementTarget(const std::string& target, const Step* scope,
+                                                     const Instance* instance = nullptr) const;
     void validateElementSet(const ElementSet& set) const;
     bool elementSetContains(const ElementSet& set, const Element& element) const;
 
@@ -266,8 +269,6 @@ private:
     const Step* loadStep_ = nullptr;
     std::vector<BoundLoad> boundLoads_;
     void bindExtLoads(const Step& step);
-    std::vector<const Element*> loadElements(const std::string& target, const Step* scope,
-                                             const Instance* instance = nullptr) const;
     std::vector<LoadFace> loadFaces(const std::string& target, const Step* scope) const;
     std::vector<std::unique_ptr<AbaqusDataBlock>> dataBlocks_;
     std::vector<std::unique_ptr<OutputFilter>> outputFilters_;

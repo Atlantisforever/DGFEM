@@ -1,10 +1,24 @@
 #include "ElasticMaterial.h"
+
+#include "MaterialPointKinematics.h"
 #include "../IntegrationPointState/ElasticMaterialPointState.h"
 #include "MaterialPointState.h"
 
 #include <memory>
 
 namespace DGFEM {
+
+void ElasticMaterial::updateSolidPoint(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
+    solidElasticPredictor(kin, trial);
+}
+
+std::array<double, 3> ElasticMaterial::updateMatPoint(const MaterialPointKinematics& kin,
+                                                       MaterialPointState& state) const {
+    if (kin.dt == 0.0) return {state.stress(0), state.stress(1), state.stress(2)};
+    const auto stress = planeElasticTrial(kin, state);
+    state.setStress(stress.data());
+    return stress;
+}
 
 ElasticMaterial::ElasticMaterial(std::string name, double young, double poisson)
     : Material(std::move(name)) {

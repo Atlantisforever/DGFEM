@@ -11,6 +11,7 @@ public:
                    Category category, int vtkType);
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
+    void ComputeMass() const override { rejectMass(); }
 };
 
 class ConnectorElement : public SpecialElement {

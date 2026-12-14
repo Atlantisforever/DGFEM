@@ -12,12 +12,20 @@ public:
     std::string kind() const override { return "PLASTIC"; }
     // Equivalent plastic strain, in-plane plastic normal/engineering shear strains, and e33p.
     int historySize() const override { return 5; }
-    bool supportsPlaneStress() const { return !hardening_.empty(); }
+    bool supportsPlaneStress() const override { return !hardening_.empty(); }
+    bool supportsSolidStress() const override { return !hardening_.empty(); }
+    void updateSolidPoint(const MaterialPointKinematics& kin, MaterialPointState& trial) const override;
+    std::array<double, 3> updateMatPoint(const MaterialPointKinematics& kin,
+                                         MaterialPointState& state) const override;
     std::array<double, 3> computeStress(const std::array<double, 3>& strain,
                                         MaterialPointState& state) const override;
+    double thicknessLogStrain(const std::array<double, 3>& stress,
+                             const MaterialPointState& state) const override;
     std::unique_ptr<MaterialPointState> createPointState() const override;
 
 private:
+    std::array<double, 3> returnPlanePoint(const std::array<double, 3>& trial,
+                                           MaterialPointState& state) const;
     double yieldStress(double equivalentPlasticStrain) const;
     std::vector<std::array<double, 2>> hardening_;
 };

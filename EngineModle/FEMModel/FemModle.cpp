@@ -5,7 +5,6 @@
 #include "Interaction/Contact/Surface.h"
 #include "../../Core/Section.h"
 #include "section/SolidSection.h"
-#include "section/ShellSection.h"
 #include "section/BeamSection.h"
 #include "Element/Structural/Shell/ShellElement.h"
 #include "Materials/MaterialType/ElasticMaterial.h"
@@ -53,7 +52,7 @@ void initializeElementState(Element& element) {
 
 void validateNodalThicknessAtIntegrationPoints(const Element& element) {
     const ShellElement* shellElem = dynamic_cast<const ShellElement*>(&element);
-    const ShellSection* section = dynamic_cast<const ShellSection*>(element.section());
+    const Section* section = element.section();
     if (!shellElem || !section || !section->usesNodalThickness()) return;
 
     for (int g = 0; g < shellElem->numIntegrationPoints(); ++g) {
@@ -156,14 +155,21 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
 void FemModle::run() {
     buildDofManager();
     stepEnergy_ = {};
+    output_.beginAnalysis();
 
     double duration = 0.0;
     for (const Step* step : steps_) duration += step->timePeriod();
     timeControl_->setAnalysisEnd(duration);
 
+    ExplicitStatus& status = output_.explicitStatus();
+    bool statusOn = false;
     double startTime = 0.0;
     for (Step* step : steps_) {
         try {
+            if (!statusOn && step->type() == Step::Type::ExplicitDynamic) {
+                status.start();
+                statusOn = true;
+            }
             if (!step->solver()) {
                 step->setSolver(createSolver(step->type()));
             }
@@ -177,9 +183,11 @@ void FemModle::run() {
             step->solver()->solve(*this, *step);
             startTime += step->timePeriod();
         } catch (const std::exception& error) {
+            status.finish(false);
             throw std::runtime_error("Step '" + step->name() + "': " + error.what());
         }
     }
+    status.finish(true);
 }
 
 const DofManager& FemModle::buildDofManager() {
@@ -192,6 +200,8 @@ const DofManager& FemModle::buildDofManager() {
 }
 
 void FemModle::assembleMass() {
+    std::size_t nNodes; // 本次组装的节点数，备份和恢复共用
+
     // 质量组装依赖已建立的自由度布局。
     if (!dofManager_.ready()) throw std::runtime_error("mass assembly requires a DOF layout");
     // 显式力学质量组装仅处理平动和转动分量，遇到温度等非力学分量即报错。
@@ -209,8 +219,9 @@ void FemModle::assembleMass() {
     }
 
     // 每次装配从零开始。若有单元失败，恢复原有节点质量和转动惯量。
-    std::vector<Node::Mass> oldMass(nodes_.size());
-    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+    nNodes = nodes_.size();
+    std::vector<Node::Mass> oldMass(nNodes);
+    for (std::size_t i = 0; i < nNodes; ++i) {
         nodes_[i]->swapMass(oldMass[i]);
     }
     try {
@@ -220,14 +231,14 @@ void FemModle::assembleMass() {
             }
         }
     } catch (...) {
-        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        for (std::size_t i = 0; i < nNodes; ++i) {
             nodes_[i]->swapMass(oldMass[i]);
         }
         throw;
     }
 }
 
-void FemModle::getForce(const Step& step, TimeControl* clock) {
+const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
     if (!clock) throw std::runtime_error("force assembly requires a time controller");
     // 每次装配前清零节点内力、外力和阻尼力。
     for (Node* node : nodes_) node->clearForce();
@@ -235,20 +246,26 @@ void FemModle::getForce(const Step& step, TimeControl* clock) {
     getExtForce(step, clock);
 
     double critDt = std::numeric_limits<double>::infinity();
+    const Element* critElem = nullptr; // 本次决定稳定增量的单元。
 
     // 按计算 Part 遍历单元。
     for (Part* part : parts_) {
         for (Element* element : part->elements()) {
-            critDt = std::min(critDt, element->getTimeInc());
+            double elemDt;
+            elemDt = element->getTimeInc(step, *clock);
+            if (elemDt < critDt) {
+                critDt = elemDt;
+                critElem = element;
+            }
             element->getIntForce(step, clock);
-
         }
     }
 
-    if (!std::isfinite(critDt) || critDt <= 0.)
+    if (!critElem || !std::isfinite(critDt) || critDt <= 0.)
         throw std::runtime_error("no element supplied a finite critical time increment");
 
     clock->setDt(critDt);
+    return *critElem;
 }
 
 void FemModle::getExtForce(const Step& step, TimeControl* clock) {
@@ -367,7 +384,7 @@ void FemModle::bindExtLoads(const Step& step) {
                 if (load.dist->surface())
                     load.faces = loadFaces(raw.target(), spec.scope);
                 else
-                    for (const Element* elem : loadElements(raw.target(), spec.scope))
+                    for (const Element* elem : resolveElementTarget(raw.target(), spec.scope))
                         load.faces.push_back({elem, {}});
             }
             bound.push_back(std::move(load));
@@ -1071,8 +1088,8 @@ std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, 
     throw std::runtime_error("Unknown INP node or NSET target '" + target + "'");
 }
 
-std::vector<const Element*> FemModle::loadElements(const std::string& target, const Step* scope,
-                                                    const Instance* instance) const {
+std::vector<const Element*> FemModle::resolveElementTarget(const std::string& target, const Step* scope,
+                                                           const Instance* instance) const {
     std::string label = Abaqus_Reader::trim(target);
     const bool qualified = Abaqus_Reader::stripQualifier(label, assembly().name());
     const std::size_t sep = Abaqus_Reader::labelSeparator(label);
@@ -1106,7 +1123,7 @@ std::vector<const Element*> FemModle::loadElements(const std::string& target, co
         }
         if (set) {
             validateElementSet(*set);
-            if (set->empty()) throw std::runtime_error("empty external load target '" + target + "'");
+            if (set->empty()) throw std::runtime_error("empty element target '" + target + "'");
             std::vector<const Element*> result;
             result.reserve(set->size());
             std::unordered_set<const Element*> seen;
@@ -1117,7 +1134,7 @@ std::vector<const Element*> FemModle::loadElements(const std::string& target, co
             return result;
         }
     }
-    throw std::runtime_error("unknown element or ELSET for external load '" + target + "'");
+    throw std::runtime_error("unknown element or ELSET '" + target + "'");
 }
 
 std::vector<FemModle::LoadFace> FemModle::loadFaces(const std::string& target, const Step* scope) const {
@@ -1164,7 +1181,7 @@ std::vector<FemModle::LoadFace> FemModle::loadFaces(const std::string& target, c
         if (row.size() < 2 || row[0].empty() || row[1].empty())
             throw std::runtime_error("DSLOAD surface requires explicit element faces: '" + target + "'");
         const std::string face = Abaqus_Reader::toUpper(row[1]);
-        for (const Element* elem : loadElements(row[0], faceScope, instance)) {
+        for (const Element* elem : resolveElementTarget(row[0], faceScope, instance)) {
             if (seen[elem].insert(face).second) faces.push_back({elem, face});
         }
     }
@@ -1424,10 +1441,8 @@ void FemModle::finalizeElements() {
         consider(assembly().sectionDeclarations());
 
         // NODAL THICKNESS 只需对启用该选项的壳截面及其壳单元进行检查。
-        const ShellSection* nodalSec = dynamic_cast<const ShellSection*>(resolved);
         const ShellElement* shellElem = dynamic_cast<const ShellElement*>(elem);
-        if (nodalSec && nodalSec->usesNodalThickness() &&
-            shellElem) {
+        if (resolved && resolved->usesNodalThickness() && shellElem) {
             if (!shellElem->topologyBound())
                 throw std::runtime_error(
                     "NODAL THICKNESS section assigned to an unbound shell element");
@@ -1584,10 +1599,11 @@ void FemModle::summary(std::ostream& os) const {
                    << "  x" << kv.second << "\n";
             }
         }
-        if (elementPtrs_.size() <= 32)
-            for (const Element* e : elementPtrs_)
-                os << "   - elem " << e->getId() << " [" << e->type() << "] "
-                   << e->dimensionLabel() << " geometry=" << e->geometryShapeName() << "\n";
+        // 逐单元信息暂时关闭，保留上面的统计。调试拓扑时可恢复。
+        // if (elementPtrs_.size() <= 32)
+        //     for (const Element* e : elementPtrs_)
+        //         os << "   - elem " << e->getId() << " [" << e->type() << "] "
+        //            << e->dimensionLabel() << " geometry=" << e->geometryShapeName() << "\n";
     }
     {
         size_t links = 0, orphans = 0, unbound = 0;

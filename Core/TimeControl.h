@@ -17,7 +17,7 @@ public:
     double prevHalfTime() const { return prevHalfTime_; } // t^(n-1/2)，首增量前为步初时刻
     double halfTime() const { return halfTime_; }         // t^(n+1/2)
     double dt() const { return dt_; }
-    double nextDt() const; // 将下一增量截断到当前分析步终点。
+    double nextDt() const; // 下一增量受分析步终点和精确输出时刻约束。
     double prevDt() const { return prevDt_; } // 上一次实际增量 Δt^(n-1/2)
     double usedDt() const { return usedDt_; } // 本次实际增量 Δt^(n+1/2)
     double halfDt() const { return 0.5 * usedDt_; } // 本次实际增量的一半
@@ -35,6 +35,8 @@ public:
     void beginStep(double totalTime, double stepStartTime);
     void setTotalTime(double t) { totalTime_ = t; }
     void setDt(double dt) { dt_ = dt; }
+    void setMaxDt(double dt) { maxDt_ = dt; }
+    void setTimeMark(double mark) { timeMark_ = mark; }
     void setOutputInterval(double interval) { outputInterval_ = interval; }
 
     // 按 dt 更新分析步内的半步时刻和整步时刻。
@@ -47,6 +49,7 @@ public:
     std::string summaryLine() const;
 
 private:
+    double stepLimit() const;
     double totalTime_ = 0.0;
     double stepStartTime_ = 0.0; // 当前分析步在整个分析中的起始时刻
     double analysisEnd_ = 0.0;   // 全部分析步的计划总时长
@@ -55,8 +58,10 @@ private:
     double prevHalfTime_ = 0.0;
     double halfTime_ = 0.0; // 最近一次增量的步内半步时刻
     double dt_ = 0.0;     // 下一次推进采用的增量
+    double maxDt_ = 0.0; // 用户给定的最大推进增量
     double prevDt_ = 0.0;
     double usedDt_ = 0.0; // 最近一次推进实际使用的增量
+    double timeMark_ = 0.0; // 当前步内下一精确输出时刻，0 表示未设置
     double outputInterval_ = 0.0;
     double lastOutputTime_ = 0.0;
     int stepCount_ = 0;

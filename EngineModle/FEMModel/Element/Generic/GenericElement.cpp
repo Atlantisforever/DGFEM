@@ -11,9 +11,9 @@ namespace DGFEM {
 
 GenericElement::GenericElement(int id, std::string type,
                                const std::vector<int>& nodeIds,
-                               int dimension, Category category, int vtkType, int numGauss)
+                               int dimension, Category category, int vtkType, int numGauss, bool reduced)
     : Element(id, std::move(type), nodeIds,
-              dimension, category, vtkType, numGauss > 0 ? numGauss : 1) {}
+              dimension, category, vtkType, numGauss > 0 ? numGauss : 1, reduced) {}
 
 double GenericElement::approximateArea(const double* coords) const {
     const int n = numNodes();

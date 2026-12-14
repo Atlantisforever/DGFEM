@@ -18,26 +18,35 @@ void TimeControl::beginStep(double totalTime, double stepStartTime) {
     prevHalfTime_ = 0.0;
     halfTime_ = 0.0;
     dt_ = 0.0;
+    maxDt_ = 0.0;
     prevDt_ = 0.0;
     usedDt_ = 0.0;
+    timeMark_ = 0.0;
     lastOutputTime_ = 0.0;
     stepCount_ = 0;
+}
+
+double TimeControl::stepLimit() const {
+    if (timeMark_ > time_) return std::min(totalTime_, timeMark_);
+    return totalTime_;
 }
 
 double TimeControl::nextDt() const {
     if (!std::isfinite(dt_) || dt_ <= 0.0) {
         throw std::runtime_error("explicit time increment must be positive and finite");
     }
-    const double remaining = totalTime_ - time_;
+    const double remaining = stepLimit() - time_;
     if (!std::isfinite(remaining) || remaining <= 0.0) {
         throw std::runtime_error("explicit time increment requires a positive remaining step duration");
     }
-    return std::min(dt_, remaining);
+    const double stable = maxDt_ > 0.0 ? std::min(dt_, maxDt_) : dt_;
+    return std::min(stable, remaining);
 }
 
 void TimeControl::updateTime() {
+    const double limit = stepLimit();
     const double increment = nextDt();
-    const double end = increment == totalTime_ - time_ ? totalTime_ : time_ + increment;
+    const double end = increment == limit - time_ ? limit : time_ + increment;
     if (!std::isfinite(end) || !(end > time_)) {
         throw std::runtime_error("explicit time increment does not advance time");
     }

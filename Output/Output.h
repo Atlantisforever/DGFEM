@@ -2,20 +2,24 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace DGFEM {
 
 class FemModle;
+class Step;
+class TimeControl;
+struct OutputRequest;
 
-// Output: abstract base class for every output writer (phase-2 task 3).
-//
-// Derived writers (VtkOutput, AbaqusOutput, ...) implement the concrete file
-// formats; OutputManager owns the writers and reaches them through this
-// base-class interface, so the classes stay connected by pointers.
-//
-// Phase-2 contract: no solving is performed yet, therefore only geometry
-// verification output exists. Per the phase-1 rule the VTK file contains the
-// FE geometry ONLY (POINTS / CELLS / CELL_TYPES) - no mass, no result fields.
+// 写帧期间只读引用当前已接受的状态及本时刻命中的输出请求。
+struct OutputFrame {
+    std::size_t index;
+    const Step& step;
+    const TimeControl& time;
+    const std::vector<const OutputRequest*>& requests;
+};
+
+// 由 OutputManager 持有，派生类实现各自的文件格式。
 class Output {
 public:
     explicit Output(std::string outputDir = "out")
@@ -34,10 +38,8 @@ public:
     virtual bool writeInitialMesh(const FemModle& model,
                                   const std::string& fileName) const = 0;
 
-    // Write one result frame. Only meaningful once the solver stages exist;
-    // the base implementation reports "skipped" and succeeds, so callers may
-    // already route frames through this interface.
-    virtual bool writeFrame(const FemModle& model, int frameIndex) const;
+    // 派生写入器从已接受的求解状态提取本帧请求的字段。
+    virtual bool writeFrame(const FemModle& model, const OutputFrame& frame) const;
 
 protected:
     std::string outputDir_;   // directory for every file this writer produces

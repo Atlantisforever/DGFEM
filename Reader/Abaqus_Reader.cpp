@@ -2024,6 +2024,15 @@ void Abaqus_Reader::handleDynamic(const KeywordRecord& rec, FemModle& model, Con
     // Abaqus/Explicit 默认 NLGEOM=YES；显式 *STEP 中的 NLGEOM=NO 保留用户设置。
     if (st.type() == Step::Type::ExplicitDynamic) st.setDefaultNlgeom(true);
     st.setTimePeriod(parseStepPeriod(rec));
+    if (st.type() != Step::Type::ExplicitDynamic || rec.rawLines.empty() ||
+        rec.hasOption("DIRECT USER CONTROL") || rec.hasOption("FIXED TIME INCREMENTATION")) return;
+    const auto fields = splitComma(rec.rawLines.front());
+    if (fields.size() > 3 && !trim(fields[3]).empty()) {
+        double maxDt = 0.0;
+        if (!parseDouble(fields[3], maxDt) || !std::isfinite(maxDt) || maxDt < 0.0)
+            throw std::runtime_error("invalid *DYNAMIC, EXPLICIT maximum time increment");
+        st.setMaxTimeIncrement(maxDt);
+    }
 }
 
 void Abaqus_Reader::handleOutput(const KeywordRecord& rec, FemModle& model, Context& ctx) {

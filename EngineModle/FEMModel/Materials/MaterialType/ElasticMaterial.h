@@ -14,6 +14,11 @@ public:
     ElasticMaterial(std::string name, double young, double poisson);
 
     std::string kind() const override { return "ELASTIC (ISOTROPIC)"; }
+    bool supportsPlaneStress() const override { return true; }
+    bool supportsSolidStress() const override { return true; }
+    void updateSolidPoint(const MaterialPointKinematics& kin, MaterialPointState& trial) const override;
+    std::array<double, 3> updateMatPoint(const MaterialPointKinematics& kin,
+                                         MaterialPointState& state) const override;
 
     // 平面应力本构矩阵 D (3x3, Voigt {11,22,12})
     std::array<std::array<double, 3>, 3> planeStressMatrix() const;

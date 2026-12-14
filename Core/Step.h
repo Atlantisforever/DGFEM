@@ -97,6 +97,8 @@ public:
     // *DYNAMIC, EXPLICIT 的时间参数
     double timePeriod() const { return timePeriod_; }
     void setTimePeriod(double t) { timePeriod_ = t; }
+    double maxTimeIncrement() const { return maxDt_; }
+    void setMaxTimeIncrement(double dt) { maxDt_ = dt; }
 
     bool nlgeom() const { return nlgeom_; }
     void setNlgeom(bool v) { nlgeom_ = v; }
@@ -161,6 +163,7 @@ private:
     std::string analysisKeyword_;
     Type type_ = Type::Unknown;
     double timePeriod_ = 0.0;
+    double maxDt_ = 0.0; // 显式自动增量上限，0 表示由稳定性决定
     bool nlgeom_ = false;
     bool nlgeomSpecified_ = false;
     // 类间联络。FemModle 添加 Step 时接入同一 Assembly，供分析步解析实例限定目标。
