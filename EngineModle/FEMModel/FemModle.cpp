@@ -1,5 +1,6 @@
 #include "FemModle.h"
 
+#include "AdaptiveMesh/AdaptiveMesh.h"
 #include "Boundary/BoundaryCondition.h"
 #include "Boundary/Load.h"
 #include "Interaction/Contact/Surface.h"
@@ -18,6 +19,7 @@
 #include <charconv>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <iomanip>
@@ -31,6 +33,10 @@ namespace DGFEM {
 namespace {
 
 using Vector = std::vector<double>;
+
+bool massIdLess(const Element* a, const Element* b) {
+    return a->globalElementId() < b->globalElementId();
+}
 
 void initializeElementState(Element& element) {
     const Section* section = element.section();
@@ -80,6 +86,7 @@ FemModle::~FemModle() {
 
 // ---------------- 流程 ----------------
 bool FemModle::loadFromInp(const std::string& path) {
+    massReady_ = false;
     std::error_code pathError;
     std::filesystem::path inputPath = std::filesystem::absolute(path, pathError);
     if (pathError) {
@@ -105,6 +112,7 @@ bool FemModle::loadFromInp(const std::string& path) {
                                     [](const std::unique_ptr<Part>& part) { return part->isDefinition(); }), partStore_.end());
     try {
         finalizeElements();
+        checkAdapt();
     } catch (const std::runtime_error& error) {
         std::cerr << "[Assembly] ERROR: " << error.what() << '\n';
         return false;
@@ -153,6 +161,12 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
 }
 
 void FemModle::run() {
+    // 同一实例跨 Step 复用邻接与细化树。
+    for (const auto& cfg : adaptCfg_) {
+        if (!cfg.enabled) continue;
+        Part* part = assembly().findInstance(cfg.instName)->part();
+        if (!part->edgeReady()) initAdapt(*part);
+    }
     buildDofManager();
     stepEnergy_ = {};
     output_.beginAnalysis();
@@ -164,6 +178,7 @@ void FemModle::run() {
     ExplicitStatus& status = output_.explicitStatus();
     bool statusOn = false;
     double startTime = 0.0;
+    std::size_t stepNo = 0;
     for (Step* step : steps_) {
         try {
             if (!statusOn && step->type() == Step::Type::ExplicitDynamic) {
@@ -179,6 +194,7 @@ void FemModle::run() {
 
             timeControl_->beginStep(step->timePeriod(), startTime);
             step->setTimeControl(timeControl_.get());
+            output_.beginStep(++stepNo);
 
             step->solver()->solve(*this, *step);
             startTime += step->timePeriod();
@@ -190,6 +206,101 @@ void FemModle::run() {
     status.finish(true);
 }
 
+const AdaptiveMesh& FemModle::initAdapt(Part& part) {
+    if (part.model() != this || !part.instance() || part.instance()->assembly() != &assembly())
+        throw std::invalid_argument("adaptive initialization requires an instance Part in this model");
+
+    if (!adapt_) adapt_ = std::make_unique<AdaptiveMesh>();
+    if (!part.edgeReady()) adapt_->buildEdges(part);
+    return *adapt_;
+}
+
+const Element* FemModle::adaptStep(const Step& step) {
+    if (!adapt_) return nullptr;
+    return adapt_->advance(*this, step);
+}
+
+void FemModle::checkAdapt() {
+    std::unordered_map<const Step*, std::unordered_set<const Element*>> used;
+    for (auto& cfg : adaptCfg_) {
+        const Instance* inst = assembly().findInstance(cfg.instName);
+        if (!inst) throw std::runtime_error("unknown adaptive instance '" + cfg.instName + "'");
+        if (!cfg.stepName.empty()) {
+            const auto key = Abaqus_Reader::labelKey(cfg.stepName);
+            const Step* match = nullptr;
+            for (const Step* step : steps_) {
+                if (Abaqus_Reader::labelKey(step->name()) != key) continue;
+                if (match) throw std::runtime_error("ambiguous adaptive step '" + cfg.stepName + "'");
+                match = step;
+            }
+            if (!match || match->type() != Step::Type::ExplicitDynamic)
+                throw std::runtime_error("adaptive STEP must name an explicit step: '" + cfg.stepName + "'");
+        }
+
+        const Part* part = inst->part();
+        const ElementSet* set = part->findElementSet(cfg.elset);
+        if (!set || set->empty())
+            throw std::runtime_error("missing or empty adaptive ELSET '" + cfg.instName + "." + cfg.elset + "'");
+        validateElementSet(*set);
+        bool needPeeq = false;
+        for (const auto& r : cfg.refine) if (r.method=="MAX IP PEEQ") needPeeq=true;
+        for (const auto& r : cfg.coarsen) if (r.method=="PEEQ JUMP") needPeeq=true;
+        bool shellRule = false;
+        for (const auto& rule : cfg.refine)
+            if (rule.method == "ANGLE CHANGE" || rule.method == "THICKNESS CHANGE") shellRule = true;
+        for (const auto& rule : cfg.coarsen)
+            if (rule.method == "ANGLE CHANGE" || rule.method == "THICKNESS CHANGE") shellRule = true;
+
+        for (const auto& member : set->members()) {
+            if (setMemberPart(*set, member) != part)
+                throw std::runtime_error("adaptive ELSET contains an element outside instance '" +
+                                         cfg.instName + "'");
+            const Element* elem = part->findElement(member.id);
+            if (shellRule && elem->category() != Element::Category::Shell) {
+                if (cfg.enabled)
+                    std::cerr << "[AdaptiveMesh] skipping '" << cfg.instName << "." << cfg.elset
+                              << "': shell criterion is incompatible with element " << elem->getId()
+                              << " (" << elem->type() << ")\n";
+                cfg.enabled = false;
+            }
+            if (elem->type()!="S4R" || !elem->integrationPointsValid() ||
+                !elem->materialPointCount() || (needPeeq && !elem->integrationPoint(0)->equivalentPlasticStrain())) {
+                if (cfg.enabled) std::cerr << "[AMR] disabled incompatible S4R region "
+                                           << cfg.instName << "." << cfg.elset << '\n';
+                cfg.enabled=false;
+            }
+            if (elem->type() == "S4R" && cfg.maxLevel > 3)
+                throw std::runtime_error("S4R adaptive MAX LEVEL must be at most 3");
+        }
+        if (!cfg.enabled) continue;
+        for (const Step* step : steps_) {
+            if (step->type() != Step::Type::ExplicitDynamic) continue;
+            if (!cfg.stepName.empty() && Abaqus_Reader::labelKey(cfg.stepName) !=
+                Abaqus_Reader::labelKey(step->name())) continue;
+            for (const auto& member : set->members()) {
+                const Element* root = part->findElement(member.id);
+                if (root->type() != "S4R" || cfg.freq <= 0)
+                    throw std::runtime_error("adaptivity requires S4R and a positive frequency");
+                if (!used[step].insert(root).second)
+                    throw std::runtime_error("overlapping adaptive regions in " + step->name() +
+                                             " on " + cfg.instName + "." + cfg.elset);
+            }
+        }
+    }
+}
+
+void FemModle::writeAdapt(std::ostream& out) const {
+    for (const auto& cfg : adaptCfg_) cfg.writeInp(out);
+}
+
+void FemModle::writeAdapt(const std::filesystem::path& path) const {
+    std::ofstream out(path);
+    if (!out) throw std::runtime_error("cannot open adaptive configuration file '" + path.string() + "'");
+    writeAdapt(out);
+    out.close();
+    if (!out) throw std::runtime_error("cannot write adaptive configuration file '" + path.string() + "'");
+}
+
 const DofManager& FemModle::buildDofManager() {
     stepBCs_.clear();
     bcStep_ = nullptr;
@@ -199,72 +310,182 @@ const DofManager& FemModle::buildDofManager() {
     return dofManager_;
 }
 
-void FemModle::assembleMass() {
-    std::size_t nNodes; // 本次组装的节点数，备份和恢复共用
+const DofManager& FemModle::buildAdaptiveDofs() {
+    // 增量快照按旧求解槽保存，拓扑提交后不能继续使用。
+    dofStart_.clear();
+    return buildDofManager();
+}
 
+void FemModle::setMeshActive(Node& node, bool active) {
+    if (findNode(node.getId()) != &node)
+        throw std::invalid_argument("mesh activation requires a node registered in this model");
+    if (node.active_ == active) return;
+
+    node.active_ = active;
+    if (node.owningPart_) node.owningPart_->edgeReady_ = false;
+    dofManager_.invalidate();
+    if (!active) {
+        // 清除装配缓存，保留节点的位移、速度和历史拓扑。
+        node.mass_.fill(0.);
+        node.clearForce();
+    }
+}
+
+void FemModle::setMeshActive(Element& elem, bool active) {
+    const auto loc = elementLocation(elem.globalElementId());
+    if (!loc || loc->part->elements()[loc->localIndex] != &elem)
+        throw std::invalid_argument("mesh activation requires an element registered in this model");
+    if (elem.active_ == active) return;
+
+    elem.active_ = active;
+    elem.part()->edgeReady_ = false;
+    // 休眠时保留自由度记录，提交后统一刷新活动布局。
+    dofManager_.invalidate();
+}
+
+void FemModle::checkMass() const {
     // 质量组装依赖已建立的自由度布局。
     if (!dofManager_.ready()) throw std::runtime_error("mass assembly requires a DOF layout");
     // 显式力学质量组装仅处理平动和转动分量，遇到温度等非力学分量即报错。
-    for (std::size_t i = 0; i < dofManager_.numDofs(); ++i) {
+    const std::size_t nDof = dofManager_.numDofs();
+    for (std::size_t i = 0; i < nDof; ++i) {
         int eq;   // 全局方程号，从 1 开始
         int comp; // 节点内部自由度槽位，从 0 开始
         const DofManager::NodeDof* dof; // 该方程对应的节点及分量
 
         eq = static_cast<int>(i + 1);
-        dof = dofManager_.nodeDof(eq);
+        dof = dofManager_.activeDof(eq);
         comp = dof->component;
         if (comp >= Node::kNDof) {
             throw std::runtime_error("explicit mechanics received a non-mechanical DOF");
         }
     }
 
-    // 每次装配从零开始。若有单元失败，恢复原有节点质量和转动惯量。
-    nNodes = nodes_.size();
-    std::vector<Node::Mass> oldMass(nNodes);
-    for (std::size_t i = 0; i < nNodes; ++i) {
-        nodes_[i]->swapMass(oldMass[i]);
-    }
-    try {
-        for (const Part* part : parts_) {
-            for (const Element* element : part->elements()) {
-                element->ComputeMass();
-            }
+}
+
+void FemModle::addMass(const Element& elem, std::vector<Node::Mass>& mass,
+                      const std::unordered_map<int, std::size_t>* slots) const {
+    for (const Node* node : elem.nodes()) {
+        if (!node || !node->meshActive()) {
+            throw std::runtime_error("active element references a dormant or missing mass node");
         }
-    } catch (...) {
-        for (std::size_t i = 0; i < nNodes; ++i) {
-            nodes_[i]->swapMass(oldMass[i]);
-        }
-        throw;
     }
+    const auto& layout = dofManager_.layout(elem);
+    const auto terms = elem.massTerms();
+    const std::size_t nTerm = terms.size();
+    if (nTerm != layout.entries.size()) {
+        throw std::runtime_error("mass size does not match the element DOF layout");
+    }
+
+    for (std::size_t i = 0; i < nTerm; ++i) {
+        const auto& entry = layout.entries[i];
+        const Node* node = elem.node(static_cast<int>(entry.nodeIndex));
+        const int id = node->getId();
+        if (slots) {
+            const auto dst = slots->find(id);
+            if (dst == slots->end()) continue;
+            node->sumMass(mass[dst->second], entry.component, terms[i]);
+        } else {
+            const auto dst = globalToLocalId_.at(id);
+            node->sumMass(mass[static_cast<std::size_t>(dst)], entry.component, terms[i]);
+        }
+    }
+}
+
+void FemModle::assembleMass() {
+    checkMass();
+    const std::size_t nNodes = nodes_.size();
+    // 在缓冲区装配，全部单元成功后才替换正式质量。
+    std::vector<Node::Mass> mass(nNodes);
+    for (const Part* part : parts_) {
+        for (const Element* elem : part->elements()) {
+            if (elem->meshActive()) addMass(*elem, mass);
+        }
+    }
+    for (std::size_t i = 0; i < nNodes; ++i) nodes_[i]->swapMass(mass[i]);
+    massReady_ = true;
+}
+
+void FemModle::updateMass(const std::vector<const Element*>& changed) {
+    if (changed.empty()) return;
+    // 保留悬挂点的物理对角质量，约束动力学在加速度阶段处理。
+    // 尚未明确缩放后的影响范围时使用全量装配。
+    bool scaled = !massScalings_.empty();
+    for (const Step* step : steps_) {
+        if (!step->massScalings().empty()) scaled = true;
+    }
+    if (!massReady_ || scaled) {
+        assembleMass();
+        return;
+    }
+    checkMass();
+
+    std::vector<int> ids; // 变更单元影响的节点号，包含将要休眠的节点
+    for (const Element* elem : changed) {
+        if (!elem || !elem->topologyBound()) {
+            throw std::invalid_argument("mass update requires bound elements from this model");
+        }
+        const auto loc = elementLocation(elem->globalElementId());
+        if (!loc || loc->part->elements()[loc->localIndex] != elem) {
+            throw std::invalid_argument("mass update requires bound elements from this model");
+        }
+        ids.insert(ids.end(), elem->nodeIds().begin(), elem->nodeIds().end());
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+    std::vector<Node*> nodes; // 缓冲槽对应的正式节点
+    std::unordered_map<int, std::size_t> slots;
+    std::vector<const Element*> elems; // 向受影响节点贡献质量的活动单元
+    for (int id : ids) {
+        Node* node = findNode(id);
+        if (!node) throw std::invalid_argument("mass update references an unregistered node");
+        slots.emplace(id, nodes.size());
+        nodes.push_back(node);
+        for (const Part* part : parts_) part->getMassEl(id, elems);
+    }
+    std::sort(elems.begin(), elems.end(), massIdLess);
+    elems.erase(std::unique(elems.begin(), elems.end()), elems.end());
+
+    const std::size_t nNodes = nodes.size();
+    std::vector<Node::Mass> mass(nNodes);
+    for (const Element* elem : elems) addMass(*elem, mass, &slots);
+    for (std::size_t i = 0; i < nNodes; ++i) nodes[i]->swapMass(mass[i]);
 }
 
 const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
     if (!clock) throw std::runtime_error("force assembly requires a time controller");
+    if (!dofManager_.ready()) throw std::runtime_error("force assembly requires a DOF layout");
     // 每次装配前清零节点内力、外力和阻尼力。
     for (Node* node : nodes_) node->clearForce();
 
     getExtForce(step, clock);
 
     double critDt = std::numeric_limits<double>::infinity();
-    const Element* critElem = nullptr; // 本次决定稳定增量的单元。
+    double rawDt = critDt;
+    const Element* critElem = nullptr; // 控制补偿后目标步长的单元
 
     // 按计算 Part 遍历单元。
     for (Part* part : parts_) {
         for (Element* element : part->elements()) {
-            double elemDt;
-            elemDt = element->getTimeInc(step, *clock);
-            if (elemDt < critDt) {
-                critDt = elemDt;
+            if (!element->meshActive()) continue;
+            double elemDt = 0.; // 单元返回补偿前的步长，供全模型统计
+            const double target = element->getTimeInc(step, *clock, &elemDt);
+            if (!std::isfinite(elemDt) || elemDt <= 0. || !std::isfinite(target) || target <= 0.)
+                throw std::runtime_error("invalid time increment for global element " +
+                                         std::to_string(element->globalElementId()));
+            rawDt = std::min(rawDt, elemDt);
+            if (target < critDt) {
+                critDt = target;
                 critElem = element;
             }
             element->getIntForce(step, clock);
         }
     }
 
-    if (!critElem || !std::isfinite(critDt) || critDt <= 0.)
-        throw std::runtime_error("no element supplied a finite critical time increment");
+    if (!critElem) throw std::runtime_error("no active element supplied a time increment");
 
-    clock->setDt(critDt);
+    clock->setDt(critDt, rawDt);
     return *critElem;
 }
 
@@ -372,12 +593,14 @@ void FemModle::bindExtLoads(const Step& step) {
                     throw std::runtime_error("CLOAD requires a mechanical DOF");
                 load.comp = Node::dofIndexFromAbaqusNumber(dof);
                 load.magnitude = nodal->magnitude();
-                for (const Node* node : resolveNodeTarget(raw.target(), spec.scope)) {
-                    const int eq = node->globalDofForInputComponent(dof);
+                const auto targets = resolveNodeTarget(raw.target(), spec.scope);
+                if (targets.empty()) throw std::runtime_error("empty CLOAD target '" + raw.target() + "'");
+                for (const Node* node : targets) {
+                    if (!node->meshActive()) continue;
+                    const int eq = node->solveDof(Node::dofIndexFromAbaqusNumber(dof));
                     if (eq < 1) throw std::runtime_error("inactive CLOAD DOF on '" + raw.target() + "'");
-                    load.nodes.push_back(dofManager_.nodeDof(eq)->node);
+                    load.nodes.push_back(dofManager_.activeDof(eq)->node);
                 }
-                if (load.nodes.empty()) throw std::runtime_error("empty CLOAD target '" + raw.target() + "'");
             } else {
                 load.dist = static_cast<const DistributedLoad*>(&raw);
                 load.magnitude = load.dist->magnitude();
@@ -386,6 +609,8 @@ void FemModle::bindExtLoads(const Step& step) {
                 else
                     for (const Element* elem : resolveElementTarget(raw.target(), spec.scope))
                         load.faces.push_back({elem, {}});
+                load.faces.erase(std::remove_if(load.faces.begin(), load.faces.end(),
+                    [](const LoadFace& face) { return !face.elem->meshActive(); }), load.faces.end());
             }
             bound.push_back(std::move(load));
         }
@@ -395,6 +620,10 @@ void FemModle::bindExtLoads(const Step& step) {
 }
 
 // ---------------- 显式节点推进 ----------------
+
+void FemModle::constrainAccel() {
+    if (adapt_ && !adapt_->hangingNodes().empty()) adapt_->enforce(*this);
+}
 
 void FemModle::calcAccel() {
     if (!dofManager_.ready()) {
@@ -407,16 +636,19 @@ void FemModle::calcAccel() {
     // 所有自由分量计算通过后，一次写回，避免异常时只更新部分节点。
     for (std::size_t i = 0; i < accel.size(); ++i) {
         if (nodeBC(i)) continue;
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         dof.node->setDofAccel(dof.component, accel[i]);
     }
 }
 
 void FemModle::calcTrialAccel(Vector& accel) const {
+    if (!dofManager_.ready())
+        throw std::runtime_error("acceleration requires a DOF layout");
     accel.assign(dofManager_.numDofs(), 0.0);
     for (const Node* node : nodes_) {
+        if (!node->meshActive()) continue;
         for (int comp = 0; comp < Node::kNDof; ++comp) {
-            const int eq = node->globalDof(comp);
+            const int eq = node->solveDof(comp);
             if (eq <= 0) continue;
 
             const std::size_t index = static_cast<std::size_t>(eq - 1);
@@ -437,7 +669,7 @@ void FemModle::initAccelBC(const TimeControl* clock) {
     for (std::size_t i = 0; i < stepBCs_.size(); ++i) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         Node& node = *dof.node;
         const int comp = dof.component;
         const double halfVel = halfBCVel(*bc, node.dof(comp), halfDt, dt, dt, *clock);
@@ -458,7 +690,8 @@ void FemModle::updataHalfVel(const TimeControl* clock) {
         throw std::runtime_error("half-step velocity requires a DOF layout");
     }
     for (Node* node : nodes_) {
-        node->updateHalfVel(halfDt);
+        if (!node->meshActive()) continue;
+        if (!node->hanging()) node->updateHalfVel(halfDt);
     }
 }
 
@@ -477,12 +710,13 @@ void FemModle::applyHalfVBC(const TimeControl* clock, const Step& step) {
     for (std::size_t i = 0; i < stepBCs_.size(); ++i) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         const int comp = dof.component;
         const double disp = dof.node->dof(comp);
         const double vel = halfBCVel(*bc, disp, midTime, endTime, dt, *clock);
         dof.node->setHalfVel(comp, vel);
     }
+    if (adapt_) adapt_->motion(*this,true);
 }
 
 double FemModle::halfBCVel(const BoundaryCondition& bc, double disp, double midTime,
@@ -511,8 +745,10 @@ void FemModle::updataDisp(const TimeControl* clock) {
     saveIncrState();
     const bool nlgeom = bcStep_ && bcStep_->nlgeom();
     for (Node* node : nodes_) {
-        node->updateDisp(dt, nlgeom);
+        if (!node->meshActive()) continue;
+        if (!node->hanging()) node->updateDisp(dt, nlgeom);
     }
+    if (adapt_) adapt_->motion(*this,true);
 }
 
 void FemModle::applyAccelBC(const TimeControl* clock) {
@@ -525,7 +761,7 @@ void FemModle::applyAccelBC(const TimeControl* clock) {
     for (std::size_t i = 0; i < stepBCs_.size(); ++i) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         Node& node = *dof.node;
         const int comp = dof.component;
         const double endVel = fullBCVel(*bc, node, comp, *clock);
@@ -543,7 +779,7 @@ void FemModle::updataVel(const TimeControl* clock) {
 
     const double halfDt = clock->halfDt();
     for (std::size_t i = 0; i < dofManager_.numDofs(); ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         Node& node = *dof.node;
         const int comp = dof.component;
         const BoundaryCondition* bc = nodeBC(i);
@@ -557,6 +793,7 @@ void FemModle::updataVel(const TimeControl* clock) {
         if (!std::isfinite(vel)) throw std::runtime_error("non-finite full-step velocity");
         node.setDofVel(comp, vel);
     }
+    if (adapt_) adapt_->motion(*this,false);
 }
 
 double FemModle::fullBCVel(const BoundaryCondition& bc, const Node& node, int comp,
@@ -575,9 +812,20 @@ double FemModle::fullBCVel(const BoundaryCondition& bc, const Node& node, int co
 // ---------------- 增量状态与能量核算 ----------------
 
 void FemModle::saveIncrState() {
-    dofStart_.resize(dofManager_.numDofs());
-    for (std::size_t i = 0; i < dofStart_.size(); ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+    // 受约束节点没有独立求解槽，但承受的压力和阻尼仍对真实运动做功。
+    const auto count = dofManager_.numDofs();
+    const auto extra = adapt_ ? 6*adapt_->hangingNodes().size() : 0;
+    dofStart_.resize(count+extra);
+    std::size_t k=count;
+    if (adapt_) {
+        for (const auto& row : adapt_->hangingNodes()) {
+            const Node* n=findNode(row.nodeId);
+            for (int i=0;i<6;++i)
+                dofStart_[k++]={n->disp(i),n->vel(i),n->dofExtForce(i),n->dofDampForce(i)};
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         const Node& node = *dof.node;
         const int comp = dof.component;
         dofStart_[i] = {node.dof(comp), node.dofVel(comp), node.dofExtForce(comp),
@@ -587,7 +835,8 @@ void FemModle::saveIncrState() {
 
 ModelEnergy FemModle::checkEnergy() {
     const std::size_t size = dofManager_.numDofs();
-    if (size == 0 || dofStart_.size() != size) {
+    const auto extra = adapt_ ? 6*adapt_->hangingNodes().size() : 0;
+    if (size == 0 || dofStart_.size() != size+extra) {
         throw std::runtime_error("energy check requires an increment start state");
     }
 
@@ -599,7 +848,7 @@ ModelEnergy FemModle::checkEnergy() {
     double dampWork = 0.0;
     bool bcWork = false;
     for (std::size_t i = 0; i < size; ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         const Node& node = *dof.node;
         const int comp = dof.component;
         const DofStart& old = dofStart_[i];
@@ -611,6 +860,19 @@ ModelEnergy FemModle::checkEnergy() {
         extWork += 0.5 * (old.ext + node.dofExtForce(comp)) * delta;
         dampWork += 0.5 * (old.damp + node.dofDampForce(comp)) * delta;
         bcWork = bcWork || (delta != 0.0 && nodeBC(i));
+    }
+    if (adapt_) {
+        std::size_t k=size;
+        for (const auto& row : adapt_->hangingNodes()) {
+            const Node* n=findNode(row.nodeId);
+            for (int i=0;i<6;++i) {
+                const auto& old=dofStart_[k++];
+                const double du=n->disp(i)-old.disp;
+                if (firstIncr) initKE+=.5*n->dofMass(i)*old.vel*old.vel;
+                extWork+=.5*(old.ext+n->dofExtForce(i))*du;
+                dampWork+=.5*(old.damp+n->dofDampForce(i))*du;
+            }
+        }
     }
     if (firstIncr) {
         if (!std::isfinite(initKE)) throw std::runtime_error("non-finite initial kinetic energy");
@@ -633,20 +895,47 @@ std::vector<const BoundaryCondition*> FemModle::nodeBCs(const Step& step) const 
             if (bc->firstDof() < 1 || bc->lastDof() > Node::kNDof || bc->firstDof() > bc->lastDof())
                 throw std::runtime_error("unsupported boundary on '" + bc->target() + "'");
             bool assigned = false;
-            for (const Node* node : resolveNodeTarget(bc->target(), scope)) {
+            bool active = false;
+            const auto targets = resolveNodeTarget(bc->target(), scope);
+            for (const Node* node : targets) {
+                if (!node->meshActive()) continue;
+                active = true;
                 for (int dof = bc->firstDof(); dof <= bc->lastDof(); ++dof) {
-                    const int eq = node->globalDofForInputComponent(dof);
+                    const int eq = node->solveDof(Node::dofIndexFromAbaqusNumber(dof));
                     if (eq < 1) continue;
                     bcs[static_cast<std::size_t>(eq - 1)] = bc.get();
                     assigned = true;
                 }
             }
-            if (!assigned)
+            if (!assigned && (active || targets.empty()))
                 throw std::runtime_error("boundary target has no active DOF: '" + bc->target() + "'");
         }
     };
-    bind(boundaryConditions(), nullptr);
+    if (!step.resetBC()) bind(boundaryConditions(), nullptr);
     bind(step.boundaryConditions(), &step);
+    // 只为外边中点延续同一条边界条件。原始测点集合、集中力不扩展。
+    if (adapt_) {
+        for (const Node* n : nodes_) {
+            const auto& ends = n->origin().endIds;
+            if (!n->meshActive() || !ends[0]) continue;
+            bool outer = false;
+            for (const auto* e : n->elements()) {
+                if (!e->meshActive()) continue;
+                for (int i=0;i<4;++i) {
+                    if (e->node(i)!=n && e->node((i+1)%4)!=n) continue;
+                    if (!e->edgeNeighbors().at(2*i).elementId) outer=true;
+                }
+            }
+            if (!outer) continue;
+            for (int c=0;c<6;++c) {
+                const int a=findNode(ends[0])->solveDof(c);
+                const int b=findNode(ends[1])->solveDof(c);
+                const int dst=n->solveDof(c);
+                if (a>0 && b>0 && dst>0 && bcs[a-1]==bcs[b-1] && !bcs[dst-1])
+                    bcs[dst-1]=bcs[a-1];
+            }
+        }
+    }
     return bcs;
 }
 
@@ -671,7 +960,7 @@ void FemModle::initModelState(const Step& step) {
     std::vector<const BoundaryCondition*> bcs = nodeBCs(step);
     std::vector<double> vel(bcs.size());
     for (std::size_t i = 0; i < vel.size(); ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         if (dof.component >= Node::kNDof)
             throw std::runtime_error("explicit mechanics received a non-mechanical DOF");
         const double disp = dof.node->dof(dof.component);
@@ -693,12 +982,16 @@ void FemModle::initModelState(const Step& step) {
             throw std::runtime_error("non-finite initial nodal displacement or velocity");
     }
     for (std::size_t i = 0; i < vel.size(); ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         dof.node->setDofVel(dof.component, vel[i]);
         dof.node->setDofVelHalf(dof.component, vel[i]);
     }
     stepBCs_ = std::move(bcs);
     bcStep_ = &step;
+    if (adapt_) {
+        adapt_->motion(*this,false);
+        adapt_->motion(*this,true);
+    }
     stepEnergy_ = {};
     dofStart_.clear();
 }
@@ -715,10 +1008,16 @@ double FemModle::calcKinetic(const std::vector<double>* vel) const {
     if (vel && vel->size() != dofManager_.numDofs())
         throw std::runtime_error("velocity size does not match the DOF layout");
     for (std::size_t i = 0; i < dofManager_.numDofs(); ++i) {
-        const DofManager::NodeDof& dof = *dofManager_.nodeDof(static_cast<int>(i + 1));
+        const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
         double v = dof.node->dofVel(dof.component);
         if (vel) v = (*vel)[i];
         energy += 0.5 * dof.node->dofMass(dof.component) * v * v;
+    }
+    if (adapt_) {
+        for (const auto& row : adapt_->hangingNodes()) {
+            const auto* n = findNode(row.nodeId);
+            for (int i=0; i<6; ++i) energy += .5*n->dofMass(i)*n->vel(i)*n->vel(i);
+        }
     }
     if (!std::isfinite(energy)) throw std::runtime_error("non-finite kinetic energy");
     return energy;
@@ -811,6 +1110,7 @@ Node* FemModle::addNode(int id, double x, double y, double z, std::optional<int>
 
     std::unique_ptr<Node> node = std::make_unique<Node>(id, inputId, x, y, z);
     Node* n = node.get();
+    n->active_ = true; // 原始计算节点属于初始网格，自由度仍由 DofManager 判定
 
     // 实例 Part 拥有实例节点；其他节点由模型统一拥有内存。
     if (instance) part->ownNode(std::move(node));
@@ -827,8 +1127,31 @@ Node* FemModle::addNode(int id, double x, double y, double z, std::optional<int>
     const int localId = static_cast<int>(nodes_.size());
     nodes_.push_back(n);
     globalToLocalId_[id] = localId;
+    lastNode_ = std::max(lastNode_, id);
 
     return n;
+}
+
+Node* FemModle::addAdaptiveNode(Part& part, int localId, const std::array<double, 3>& coords,
+                               const Node::DofMask& dofs) {
+    if (part.model() != this || !part.instance())
+        throw std::invalid_argument("adaptive node requires a calculation instance Part");
+    if (part.findDeclaredNodeByInputId(localId))
+        throw std::invalid_argument("adaptive node label already exists in this Part");
+
+    const int last = dofManager_.lastId_;
+    const auto avail = static_cast<std::size_t>(std::numeric_limits<int>::max() - last);
+    if (dofs.count() > avail)
+        throw std::overflow_error("stable DOF ID exceeds int capacity");
+
+    const int id = allocateNodeId();
+    Node* node = addNode(id, coords[0], coords[1], coords[2], localId, &part);
+    node->active_ = false; // 候选节点在新拓扑提交时才激活
+    // 节点创建时只登记稳定编号。求解槽由后续的活动布局决定。
+    for (std::size_t comp = 0; comp < Node::kMaxDof; ++comp) {
+        if (dofs.test(comp)) node->globalDofs_[comp] = ++dofManager_.lastId_;
+    }
+    return node;
 }
 
 Node* FemModle::findNode(int id) {
@@ -839,9 +1162,10 @@ Node* FemModle::findNode(int id) {
 }
 
 int FemModle::allocateNodeId() {
-    // 跳过任何已占用的编号，保证新编号在模型内唯一。
-    while (findNode(nextNodeId_)) ++nextNodeId_;
-    return nextNodeId_++;
+    // 在历史最大编号之后追加，已保留的休眠或预留编号不复用。
+    if (lastNode_ == std::numeric_limits<int>::max())
+        throw std::overflow_error("model node ID exceeds int capacity");
+    return ++lastNode_;
 }
 
 void FemModle::recordInputNodeReference(int modelId, int inputId, const std::string& scope) {
@@ -878,16 +1202,87 @@ int FemModle::localIdOf(int globalId) const {
 }
 
 // ---------------- 单元 ----------------
-void FemModle::registerElement(Element* elem) {
-    if (!elem) return;
+void FemModle::registerElement(Element& elem, const Part& part, std::size_t localIndex) {
+    elementLocations_.push_back({&part, localIndex});
+    try {
+        elementPtrs_.push_back(&elem);
+    } catch (...) {
+        elementLocations_.pop_back();
+        throw;
+    }
+    elem.globalElementId_ = elementLocations_.size();
     dofManager_.clear();
-    elementPtrs_.push_back(elem);
 }
+
+std::optional<FemModle::ElementLocation> FemModle::elementLocation(std::size_t globalId) const {
+    if (globalId == 0 || globalId > elementLocations_.size()) return std::nullopt;
+    return elementLocations_[globalId - 1];
+}
+
+Element* FemModle::lookupElem(std::size_t globalId) const {
+    // 注册表负责将全局号转换为计算 Part 和局部槽位，休眠不改变归属。
+    const auto loc = elementLocation(globalId);
+    if (!loc || !loc->part)
+        throw std::out_of_range("unregistered element " + std::to_string(globalId));
+    Element* elem = loc->part->elements().at(loc->localIndex);
+    if (!elem || elem->globalElementId() != globalId || elem->part() != loc->part)
+        throw std::logic_error("stale element location " + std::to_string(globalId));
+    return elem;
+}
+
+Element& FemModle::elemById(std::size_t globalId) {
+    return *lookupElem(globalId);
+}
+
+const Element& FemModle::elemById(std::size_t globalId) const {
+    return *lookupElem(globalId);
+}
+
+std::optional<FemModle::PartAddr> FemModle::nodeAddr(int globalId) const {
+    const Node* node = findNode(globalId);
+    if (!node || !node->owningPart_) return std::nullopt;
+
+    // 用内存归属定位实例。跨实例连接器可以引用节点，但不会改变其归属。
+    const Instance* inst = node->owningPart_->instance();
+    if (!inst) return std::nullopt;
+    return PartAddr{inst, node->externalId()};
+}
+
+std::optional<FemModle::PartAddr> FemModle::elemAddr(std::size_t globalId) const {
+    const auto loc = elementLocation(globalId);
+    if (!loc) return std::nullopt;
+
+    const Instance* inst = loc->part->instance();
+    if (!inst) return std::nullopt;
+    const Element* elem = loc->part->elements()[loc->localIndex];
+    return PartAddr{inst, elem->getId()};
+}
+
+std::optional<int> FemModle::nodeId(const Instance& instance, int localId) const {
+    if (instance.assembly() != &assembly()) return std::nullopt;
+    const Node* node = instance.findNode(localId);
+    if (!node) return std::nullopt;
+    return node->getId();
+}
+
+std::optional<std::size_t> FemModle::elemId(const Instance& instance, int localId) const {
+    if (instance.assembly() != &assembly()) return std::nullopt;
+    const Element* elem = instance.findElement(localId);
+    if (!elem || elem->globalElementId() == 0) return std::nullopt;
+    return elem->globalElementId();
+}
+
 void FemModle::replaceElement(Element& previous, Element& replacement) {
-    const auto found = std::find(elementPtrs_.begin(), elementPtrs_.end(), &previous);
-    if (found == elementPtrs_.end()) throw std::logic_error("Element missing from model registry");
+    const std::size_t globalId = previous.globalElementId();
+    const auto slot = std::find(elementPtrs_.begin(), elementPtrs_.end(), &previous);
+    if (slot == elementPtrs_.end() || lookupElem(globalId) != &previous)
+        throw std::logic_error("Element missing from model registry");
+    // 重复 INP 标签替换原槽位，保留全局编号和计算 Part 下标。
+    replacement.globalElementId_ = globalId;
     dofManager_.clear();
-    *found = &replacement;
+    // 新连接不再包含旧端点，局部质量更新无法自行找回它们。
+    massReady_ = false;
+    *slot = &replacement;
 }
 Element* FemModle::findElement(int id) {
     for (Element* e : elementPtrs_) if (e && e->getId() == id) return e;
@@ -1088,6 +1483,24 @@ std::vector<const Node*> FemModle::resolveNodeTarget(const std::string& target, 
     throw std::runtime_error("Unknown INP node or NSET target '" + target + "'");
 }
 
+// ELSET 保留原始标签。到达活动叶即停止，粗化后不能再遍历休眠后代。
+static void activeLeaves(const FemModle& model, const Element* el,
+                         std::unordered_set<const Element*>& seen,
+                         std::vector<const Element*>& out) {
+    if (!seen.insert(el).second) return;
+    if (el->meshActive()) {
+        out.push_back(el);
+        return;
+    }
+    for (auto id : el->childIds()) {
+        if (!id) continue;
+        const auto* child = &model.elemById(id);
+        if (child->parentId()!=el->globalElementId() || child->part()!=el->part())
+            throw std::logic_error("broken adaptive tree");
+        activeLeaves(model,child,seen,out);
+    }
+}
+
 std::vector<const Element*> FemModle::resolveElementTarget(const std::string& target, const Step* scope,
                                                            const Instance* instance) const {
     std::string label = Abaqus_Reader::trim(target);
@@ -1110,7 +1523,12 @@ std::vector<const Element*> FemModle::resolveElementTarget(const std::string& ta
             part = assembly().geometryPart();
         }
         if (part) {
-            if (const Element* element = part->findElement(id)) return {element};
+            if (const Element* element = part->findElement(id)) {
+                std::vector<const Element*> result;
+                std::unordered_set<const Element*> seen;
+                activeLeaves(*this,element,seen,result);
+                return result;
+            }
         }
     } else {
         const ElementSet* set = nullptr;
@@ -1129,7 +1547,7 @@ std::vector<const Element*> FemModle::resolveElementTarget(const std::string& ta
             std::unordered_set<const Element*> seen;
             for (const Set::Member& member : set->members()) {
                 const Element* element = setMemberPart(*set, member)->findElement(member.id);
-                if (seen.insert(element).second) result.push_back(element);
+                activeLeaves(*this,element,seen,result);
             }
             return result;
         }
@@ -1299,6 +1717,8 @@ Step& FemModle::addStep(Step step) {
 
 // ---------------- 拓扑绑定 ----------------
 void FemModle::buildTopology() {
+    // 全量重绑没有旧、新连接清单，需重新建立质量基准。
+    massReady_ = false;
     dofManager_.clear();
     for (Node* n : nodes_) {
         n->clearElements();
@@ -1311,6 +1731,7 @@ void FemModle::buildTopology() {
             if (!node->part()) node->setPart(part);
 
     for (Part* part : parts_) {
+        part->edgeReady_ = false;
         for (Element* elem : part->elements()) {
             const auto count = connectivityNodeCount(elem->type());
             if (!count.allows(elem->numNodes())) {
@@ -1582,19 +2003,20 @@ void FemModle::summary(std::ostream& os) const {
                << ": " << catCount[i] << "\n";
         }
         os << "\n";
-        // 积分方案通过 Element 基类的统一描述汇总。numGaussPoints()
-        // 是单元声明的方案点数，适用于尚未绑定材料的模型以及所有派生类。
+        // 同一类型可以使用不同截面，分别统计基础规则点数和已分配的材料积分点数。
         {
-            std::map<std::tuple<std::string, int, bool>, int> byScheme;
+            std::map<std::tuple<std::string, int, std::size_t, bool>, int> byScheme;
             for (const Element* e : elementPtrs_)
                 ++byScheme[std::make_tuple(e->type(), e->numGaussPoints(),
+                                           e->materialPointCount(),
                                            e->reducedIntegration())];
-            os << "   integration schemes (type / gauss-pts / reduced):\n";
+            os << "   integration schemes (type / rule points / material points / reduced):\n";
             for (const auto& kv : byScheme) {
                 const char* scheme = " [full]";
-                if (std::get<2>(kv.first)) scheme = " [REDUCED]";
+                if (std::get<3>(kv.first)) scheme = " [REDUCED]";
                 os << "     - " << std::get<0>(kv.first)
-                   << ": " << std::get<1>(kv.first) << " gpt"
+                   << ": " << std::get<1>(kv.first) << " rule points, "
+                   << std::get<2>(kv.first) << " material points"
                    << scheme
                    << "  x" << kv.second << "\n";
             }

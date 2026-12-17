@@ -58,16 +58,25 @@ public:
     virtual std::array<double, 3> computeStress(const std::array<double, 3>& strain,
                                                 MaterialPointState& state) const = 0;
 
-    // 显式壳本构入口。派生材料可使用应变率、增量运动学和时间更新此积分点。
-    virtual std::array<double, 3> updateMatPoint(const MaterialPointKinematics& kin,
-                                                 MaterialPointState& state) const;
+    // 壳本构由派生材料选择 Kin 的总量或率量。默认使用空间对数应变。
+    // 返回步末切向基下的 Cauchy 应力，参考构形的共轭应力须由材料先转换。
+    virtual std::array<double, 3> updateMatPointShell(const MaterialPointKinematics& kin,
+                                                      MaterialPointState& state) const;
+    // 局部本构积分次数。仅由支持重建子步运动学的壳单元调用。
+    virtual int shellSubsteps(const MaterialPointKinematics&, const MaterialPointState&) const {
+        return 1;
+    }
 
     // 壳单元支持的各向同性平面应力响应，包括由截面应力恢复厚度对数应变。
     virtual bool supportsPlaneStress() const { return false; }
+    // 壳面内沙漏的剪切刚度比例。未定义塑性修正的材料保持原刚度。
+    virtual double shellHgRatio(const MaterialPointState&) const { return 1.; }
     // 三维应力采用 [11,22,33,12,13,23]，剪应变采用工程分量。
     virtual bool supportsSolidStress() const { return false; }
-    virtual void updateSolidPoint(const MaterialPointKinematics& kin,
-                                  MaterialPointState& trial) const;
+    // 换网格时仅旋转切平面分量，不产生新的应变增量。
+    virtual void mapShell(MaterialPointState& point, double angle) const;
+    virtual void updateMatPointSolid(const MaterialPointKinematics& kin,
+                                     MaterialPointState& trial) const;
     virtual double thicknessLogStrain(const std::array<double, 3>& stress,
                                       const MaterialPointState&) const {
         return -poisson() * (stress[0] + stress[1]) / young();
@@ -87,6 +96,7 @@ public:
     }
 
 protected:
+    static void mapPlane(MaterialPointState& point, double angle);
     // 平面应力客观增量的弹性预测，同时累加积分点的客观总应变。
     std::array<double, 3> planeElasticTrial(const MaterialPointKinematics& kin,
                                             MaterialPointState& state) const;

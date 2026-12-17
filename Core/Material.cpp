@@ -47,8 +47,8 @@ std::array<double, 6> rotateSym(const std::array<double, 6>& val,
 
 } // namespace
 
-std::array<double, 3> Material::updateMatPoint(const MaterialPointKinematics& kin,
-                                               MaterialPointState& state) const {
+std::array<double, 3> Material::updateMatPointShell(const MaterialPointKinematics& kin,
+                                                    MaterialPointState& state) const {
     // 默认路径供使用总应变的材料。客观率材料在派生类实现增量更新。
     return computeStress(kin.strain, state);
 }
@@ -83,7 +83,20 @@ std::array<double, 3> Material::planeElasticTrial(const MaterialPointKinematics&
     return stress;
 }
 
-void Material::updateSolidPoint(const MaterialPointKinematics&, MaterialPointState&) const {
+void Material::mapShell(MaterialPointState& point, double angle) const {
+    if (historySize()!=0) throw std::runtime_error("shell history transfer unavailable");
+    mapPlane(point,angle);
+}
+
+void Material::mapPlane(MaterialPointState& point, double angle) {
+    const auto stress = rotatePlaneTensor({point.stress(0),point.stress(1),point.stress(2)},angle);
+    auto strain = rotatePlaneTensor({point.strain(0),point.strain(1),.5*point.strain(2)},angle);
+    strain[2]*=2.;
+    point.setStress(stress.data());
+    point.setStrain(strain.data());
+}
+
+void Material::updateMatPointSolid(const MaterialPointKinematics&, MaterialPointState&) const {
     throw std::runtime_error("three-dimensional stress update is unavailable for material '" + name() + "'");
 }
 

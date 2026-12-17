@@ -56,7 +56,9 @@ def section_bending_checks(name, nodes, elements):
     for point in elements:
         g = int(point["section_point"])
         z = -.5 + .25 * (g - 1)
-        stretch = math.sin(.2) / .2 * (1. - z / 25.)
+        # At the center the interpolated director has length cos(theta).
+        # Normalization gives the slope -tan(theta)/5 and derivative -sec²(theta)/5.
+        stretch = math.sin(.2) / .2 - z * math.tan(.2) / 5.
         stress = 210000. / (1. - .3**2) * math.log(stretch)
         checks.append((name, "S11 at section point {}: log fibre stretch, MPa".format(g),
                        number(point, "S11"), stress, .02))
@@ -64,7 +66,7 @@ def section_bending_checks(name, nodes, elements):
                        number(point, "J_SURFACE"), 25. * stretch, 1e-6))
         dz = weights[g - 1] / 12. * math.exp(-.3 * (1. + .3) * stress / 210000.)
         force += 10. * stress * dz
-        moment += 10. * z * math.cos(.2) * stress * dz
+        moment += 10. * z * stress * dz / math.cos(.2)**2
     right = [node for node in nodes if node["label"] in ("2", "4")]
     checks.extend(((name, "Right-edge internal force, N", sum(number(node, "IF1") for node in right), force, .003),
                    (name, "Right-edge internal moment, N mm", sum(number(node, "IM2") for node in right), moment, .003)))

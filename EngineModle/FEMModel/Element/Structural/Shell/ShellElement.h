@@ -39,8 +39,9 @@ public:
     double thicknessAtIntegrationPoint(int gaussPointIndex) const;
     std::vector<double> layerThicknessesAtIntegrationPoint(int gaussPointIndex) const;
 
-    // NOTE: Reserved section for future data members — add related content here.
-    // (Currently empty by design: all data lives in the top-level base class Element.)
+protected:
+    // 黏性修正之后，仅对一分四生成的三、四节点壳应用等级补偿。
+    double shellTimeInc(double dt, double* rawDt) const;
 };
 
 } // namespace DGFEM

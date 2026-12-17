@@ -253,6 +253,79 @@ void testInstanceInheritanceAndOverride(const WorkDirectory& work) {
          "instance B did not inherit the source Part thickness field");
 }
 
+void testAdaptiveMass(const WorkDirectory& work) {
+    const auto path = writeDeck(work, "adaptive_mass", R"(
+*PART, NAME=PLATE
+*NODE
+1, 0., 0.
+2, 1., 0.
+3, 1., 1.
+4, 0., 1.
+5, 2., 0.
+6, 2., 1.
+7, 3., 0.
+8, 3., 1.
+*ELEMENT, TYPE=S4R, ELSET=EALL
+1, 1, 2, 3, 4
+2, 2, 5, 6, 3
+*SHELL SECTION, ELSET=EALL, MATERIAL=MAT
+0.1
+*END PART
+*MATERIAL, NAME=MAT
+*DENSITY
+2.
+*ELASTIC
+1000., 0.3
+*ASSEMBLY, NAME=ASSEMBLY
+*INSTANCE, NAME=A, PART=PLATE
+*END INSTANCE
+*END ASSEMBLY
+)");
+    FemModle model;
+    require(model.loadFromInp(path.string()), "adaptive mass deck failed to load");
+    Part* part = model.findInstancePart("A", "PLATE");
+    require(part, "adaptive mass Part not found");
+    Element* left = part->findElement(1);
+    Node* shared = part->findDeclaredNodeByInputId(2);
+    Node* right = part->findDeclaredNodeByInputId(5);
+    require(left && shared && right, "adaptive mass connectivity missing");
+    model.buildDofManager();
+    model.assembleMass();
+    const double base = right->dofMass(0);
+    near(base, 0.05, "unexpected unit shell nodal mass");
+    near(shared->dofMass(0), 2. * base, "missing shared-node mass");
+
+    for (bool active : {false, true}) {
+        model.setMeshActive(*left, active);
+        model.setMeshActive(*left->node(0), active);
+        model.setMeshActive(*left->node(3), active);
+        model.buildAdaptiveDofs();
+        model.updateMass({left, left});
+        near(shared->dofMass(0), active ? 2. * base : base, "local update lost a neighbor contribution");
+        near(right->dofMass(0), base, "local update changed an unaffected node");
+        std::vector<double> local;
+        for (const Node* node : model.nodes())
+            for (int comp = 0; comp < Node::kNDof; ++comp) local.push_back(node->dofMass(comp));
+        model.assembleMass();
+        std::size_t i = 0;
+        for (const Node* node : model.nodes())
+            for (int comp = 0; comp < Node::kNDof; ++comp) {
+                near(node->dofMass(comp), local[i++], "local and full mass or inertia differ");
+            }
+    }
+
+    // 同号换接后，共边节点只保留未换接单元的贡献。
+    const std::vector<int> conn{right->getId(), part->findDeclaredNodeByInputId(7)->getId(),
+                                part->findDeclaredNodeByInputId(8)->getId(),
+                                part->findDeclaredNodeByInputId(6)->getId()};
+    Element& swapped = part->addElement(std::make_unique<S4R>(1, conn));
+    model.finalizeElements();
+    model.buildAdaptiveDofs();
+    model.updateMass({&swapped});
+    near(shared->dofMass(0), base, "old connectivity retained a stale mass contribution");
+    near(right->dofMass(0), 2. * base, "replacement element mass was not assembled");
+}
+
 std::vector<std::pair<double, double>> triangleNaturalNodes(int count) {
     std::vector<std::pair<double, double>> result{{0., 0.}, {1., 0.}, {0., 1.}};
     if (count == 6) {
@@ -375,6 +448,7 @@ int main() {
         testMissingNodalValuesRejected(work);
         testInvalidNodalValueRejected(work);
         testInstanceInheritanceAndOverride(work);
+        testAdaptiveMass(work);
         testShellShapeFunctionsAndCompositeScaling();
         testCompositeSectionRead(work);
         std::cout << "NODAL THICKNESS focused tests passed.\n";

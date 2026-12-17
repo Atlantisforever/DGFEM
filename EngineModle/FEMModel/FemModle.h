@@ -3,6 +3,7 @@
 #include "../../Core/Node.h"
 #include "../../Core/Element.h"
 #include "../../Core/DofManager.h"
+#include "AdaptiveMesh/AdaptiveMesh.h"
 #include "tool/set/Sets.h"
 #include "tool/Amplitude/Amplitude.h"
 #include "../../Core/Section.h"
@@ -31,6 +32,8 @@
 #include <vector>
 
 namespace DGFEM {
+
+class AdaptiveMesh;
 
 // 已提交的模型能量，外功及阻尼功在当前分析步内累计。
 struct ModelEnergy {
@@ -68,9 +71,22 @@ public:
     const std::filesystem::path& inputFilePath() const noexcept { return inputFilePath_; }
     void buildDemoPlate(int nx, int ny, double lx, double ly);
     void run();
+    // 为选定实例初始化共边邻接，调用前须完成装配拓扑绑定。
+    const AdaptiveMesh& initAdapt(Part& part);
+    const std::vector<AdaptConfig>& adaptCfg() const noexcept { return adaptCfg_; }
+    void constrainAccel();
+    const Element* adaptStep(const Step& step);
+    void writeAdapt(std::ostream& out) const;
+    // 将自适应配置块写入指定文件，供模型级 INP 输入复用。
+    void writeAdapt(const std::filesystem::path& path) const;
     // 拓扑绑定后显式调用。布局不完整时报告错误并保留未编号状态。
     const DofManager& buildDofManager();
+    // 自适应提交后刷新活动布局，保留历史全局自由度编号。
+    const DofManager& buildAdaptiveDofs();
     void assembleMass();
+    // 本轮所有变更单元均须传入，包括休眠单元。调用前刷新自由度布局。
+    // 无法限定影响范围时使用 assembleMass()。
+    void updateMass(const std::vector<const Element*>& changed);
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
     // 装配节点力并返回给出最小稳定增量的单元。各单元在求内力时更新积分点状态。
@@ -99,6 +115,9 @@ public:
                            double dampWork, bool bcWork) const;
     void setEnergy(const ModelEnergy& energy, bool bcWork) noexcept;
     const DofManager& dofManager() const noexcept { return dofManager_; }
+    // 在增量之间修改计算网格，修改完成后须重建自由度并重新装配质量。
+    void setMeshActive(Node& node, bool active);
+    void setMeshActive(Element& elem, bool active);
 
     OutputManager& output() { return output_; }
     const OutputManager& output() const { return output_; }
@@ -106,6 +125,10 @@ public:
     // ---------------- 节点 ----------------
     Node* addNode(int id, double x, double y, double z = 0.0,
                   std::optional<int> externalId = std::nullopt, Part* part = nullptr);
+    // 自适应新增节点先休眠，按指定的独立分量追加稳定全局自由度号。
+    // coords 使用 Instance 定位前的 Part 参考坐标，由 addNode 统一施加定位。
+    Node* addAdaptiveNode(Part& part, int localId, const std::array<double, 3>& coords,
+                          const Node::DofMask& dofs);
     // 分配一个模型内唯一的节点编号（不创建节点）。Abaqus 的节点编号是
     // “部件局部”的，读取时用它把各部件重新编号到同一命名空间。
     int allocateNodeId();
@@ -126,7 +149,24 @@ public:
     std::vector<int> localToGlobalIds() const;  // 按 nodes() 顺序生成编号快照
 
     // ---------------- 单元 ----------------
-    void registerElement(Element* elem);
+    struct ElementLocation {
+        const Part* part;
+        std::size_t localIndex; // 计算 Part 的 elements() 中从 0 开始的下标
+    };
+    std::optional<ElementLocation> elementLocation(std::size_t globalId) const;
+    // 按模型全局号定位活动或休眠单元。无效编号抛出 out_of_range。
+    Element& elemById(std::size_t globalId);
+    const Element& elemById(std::size_t globalId) const;
+    struct PartAddr {
+        const Instance* instance; // 所属计算实例，通过 instance->part() 访问计算 Part
+        int localId;              // 实例 Part 中的标签，原始网格沿用 INP 编号
+    };
+    // 全局编号转实例地址。未知编号和无实例归属的对象返回 nullopt。
+    std::optional<PartAddr> nodeAddr(int globalId) const;
+    std::optional<PartAddr> elemAddr(std::size_t globalId) const;
+    // 反向解析同一实例中的局部标签。实例必须属于本模型。
+    std::optional<int> nodeId(const Instance& instance, int localId) const;
+    std::optional<std::size_t> elemId(const Instance& instance, int localId) const;
     Element* findElement(int id);
     const Element* findElement(int id) const;
     const std::vector<Element*>& elements() const { return elementPtrs_; }
@@ -210,9 +250,16 @@ public:
     void summary(std::ostream& os) const;
 
 private:
+    void checkMass() const;
+    void addMass(const Element& elem, std::vector<Node::Mass>& mass,
+                 const std::unordered_map<int, std::size_t>* slots = nullptr) const;
     friend class Abaqus_Reader;
+    friend class AdaptiveMesh;
     friend class Part;
+    void registerElement(Element& elem, const Part& part, std::size_t localIndex);
+    Element* lookupElem(std::size_t globalId) const;
     void replaceElement(Element& previous, Element& replacement);
+    void checkAdapt();
     const Part* setMemberPart(const Set& set, const Set::Member& member) const;
     const Node* modelNodeByInputId(int inputId) const;
 
@@ -240,9 +287,10 @@ private:
     std::vector<Part*> parts_;          // 计算 Part 视图，按 Part 遍历单元及节点
     std::vector<Node*> nodes_;          // 按模型容器下标访问节点
     std::vector<Element*> elementPtrs_; // 全模型单元视图，由 Part 登记及更新
+    std::vector<ElementLocation> elementLocations_; // 下标为全局单元号减 1
     std::unordered_map<int, int> globalToLocalId_;             // 模型节点号到 nodes_ 下标，供单元绑定
     std::unordered_map<int, const Node*> modelNodesByInputId_; // 原始 INP 标签到模型级节点，供外部目标解析
-    int nextNodeId_ = 1;
+    int lastNode_ = 0; // 已分配或登记的最大模型节点号
     std::unordered_map<int, std::string> missingInputNodeLabels_;
 
     // ---- 模型级集合、边界、载荷与关键字数据 ----
@@ -306,6 +354,9 @@ private:
 
     // ---- 运行状态与输出 ----
     DofManager dofManager_;
+    bool massReady_ = false; // 局部更新前须完成一次完整装配
+    std::unique_ptr<AdaptiveMesh> adapt_; // 按需创建的网格自适应管理器
+    std::vector<AdaptConfig> adaptCfg_; // 模型级自适应关键字配置，保留原作用域
     OutputManager output_;
 };
 

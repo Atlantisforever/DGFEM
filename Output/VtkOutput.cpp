@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -188,11 +189,13 @@ FrameFields frameFields(const FemModle& model, const OutputFrame& frame) {
 }
 
 void writeTime(std::ostream& out, const OutputFrame& frame) {
-    out << "FIELD FieldData 4\n"
+    out << "FIELD FieldData 6\n"
         << "TimeValue 1 1 double\n" << frame.time.analysisTime() << '\n'
         << "StepTime 1 1 double\n" << frame.time.currentTime() << '\n'
         << "Increment 1 1 int\n" << frame.time.stepCount() << '\n'
-        << "Frame 1 1 unsigned_long\n" << frame.index << '\n';
+        << "Frame 1 1 unsigned_long\n" << frame.index << '\n'
+        << "Step 1 1 unsigned_long\n" << frame.stepNo << '\n'
+        << "StepFrame 1 1 unsigned_long\n" << frame.stepFrame << '\n';
 }
 
 void writePoints(std::ostream& out, const std::vector<const Node*>& nodes,
@@ -311,9 +314,29 @@ CellFields collectCells(const std::vector<const Element*>& elems, const FrameFie
     return data;
 }
 
-void writeCells(std::ostream& out, std::size_t count, const CellFields& data) {
-    if (data.stress.empty() && data.peeq.empty()) return;
-    out << "CELL_DATA " << count << '\n';
+void writeCells(std::ostream& out, const std::vector<const Element*>& elems,
+                const CellFields& data, bool adaptive) {
+    if (elems.empty() || (!adaptive && data.stress.empty() && data.peeq.empty())) return;
+    out << "CELL_DATA " << elems.size() << '\n';
+    // 与 CELLS 共用活动单元顺序，节点平滑不改变层级。
+    if (adaptive) {
+        out << "SCALARS LEVEL int 1\nLOOKUP_TABLE default\n";
+        for (const Element* elem : elems) out << elem->level() << '\n';
+        out << "SCALARS GLOBAL_ELEMENT_ID unsigned_long 1\nLOOKUP_TABLE default\n";
+        for (const Element* elem : elems) out << elem->globalElementId() << '\n';
+        // 每个活动单元直接写一组三通道颜色，跨帧固定为蓝、绿、橙、红。
+        // VTK ASCII 的 COLOR_SCALARS 使用 [0, 1]，层级不参与节点外推或平均。
+        static constexpr const char* colors[] = {
+            "0.16 0.42 0.82\n", "0.08 0.70 0.48\n",
+            "1.00 0.68 0.10\n", "0.86 0.15 0.18\n"
+        };
+        out << "COLOR_SCALARS LEVEL_RGB 3\n";
+        for (const Element* elem : elems) {
+            const auto level = static_cast<std::size_t>(elem->level());
+            // 超出首版 0–3 级的扩展层级用灰色，具体等级仍由 LEVEL 记录。
+            out << (level < std::size(colors) ? colors[level] : "0.5 0.5 0.5\n");
+        }
+    }
     if (!data.stress.empty()) writeStress(out, "", data.stress);
     for (std::size_t i = 0; i < data.layers.size(); ++i)
         if (!data.layers[i].empty()) writeStress(out, "_SP" + std::to_string(i + 1), data.layers[i]);
@@ -453,8 +476,11 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
     }
     std::vector<const Node*> validNodes;
     validNodes.reserve(nodes.size());
-    for (std::size_t i = 0; i < nodes.size(); ++i)
-        if (nodes[i] && (!asmOut || asmNodes[i])) validNodes.push_back(nodes[i]);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const Node* node = nodes[i];
+        if (!node || !node->meshActive() || (asmOut && !asmNodes[i])) continue;
+        validNodes.push_back(node);
+    }
     const int nNodes = static_cast<int>(validNodes.size());
 
     // Map model node IDs to dense VTK indices.
@@ -465,7 +491,8 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
     std::vector<const Element*> validElems;
     validElems.reserve(elements.size());
     for (const Element* element : elements) {
-        if (!element || !element->topologyBound() || element->vtkType() < 0) continue;
+        if (!element || !element->meshActive() || !element->topologyBound() ||
+            element->vtkType() < 0) continue;
         const Part* part = element->part();
         if (asmOut && (!part || (!part->instance() && part != assembly.geometryPart()))) continue;
         bool valid = true;
@@ -529,8 +556,8 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
             writePoints(out, validNodes, fields);
             writeContours(out, layers, contours);
         }
-        writeCells(out, totalCells, data);
     }
+    writeCells(out, validElems, data, !model.adaptCfg().empty());
     out.close();
     if (!out) std::cerr << "[VtkOutput] could not finish writing: " << path << '\n';
     return static_cast<bool>(out);
@@ -545,7 +572,7 @@ bool VtkOutput::writeInitialMesh(const FemModle& model, const std::string& fileN
 bool VtkOutput::writeFrame(const FemModle& model, const OutputFrame& frame) const {
     std::filesystem::path file = model.inputFilePath().stem();
     if (file.empty()) file = "model";
-    file += "_" + std::to_string(frame.index) + ".vtk";
+    file += "_step" + std::to_string(frame.stepNo) + "_" + std::to_string(frame.stepFrame) + ".vtk";
     return writeGrid(std::filesystem::path(outputDir_) / file, model, &frame);
 }
 

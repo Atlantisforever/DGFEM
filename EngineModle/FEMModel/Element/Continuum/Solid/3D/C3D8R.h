@@ -23,9 +23,9 @@ public:
 
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
-    void ComputeMass() const override;
+    std::vector<double> massTerms() const override;
     double getTimeInc() const override;
-    double getTimeInc(const Step& step, const TimeControl& clock) const override;
+    double getTimeInc(const Step& step, const TimeControl& clock, double* rawDt = nullptr) const override;
     void getIntForce(const Step& step, TimeControl* clock) const override;
     void getExtForce(const DistributedLoad& load, const std::string& face,
                      double magnitude, bool nlgeom) const override;

@@ -15,8 +15,9 @@ using Vector = std::vector<double>;
 template<class Work>
 void forNodeDof(const FemModle& model, Work work) {
     for (Node* node : model.nodes()) {
+        if (!node->meshActive()) continue;
         for (int comp = 0; comp < Node::kNDof; ++comp) {
-            const int eq = node->globalDof(comp);
+            const int eq = node->solveDof(comp);
             if (eq > 0) work(*node, comp, static_cast<std::size_t>(eq - 1));
         }
     }
@@ -173,6 +174,7 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
     // 第 3 步。节点用已装配的力与质量计算初始加速度。
     model.calcAccel();
     model.initAccelBC(clock);
+    model.constrainAccel();
     output.writeFrame(model, step, *clock, field.initial());
     do {
         clock->updateTime();
@@ -182,17 +184,23 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
         model.applyHalfVBC(clock, step);
 
         model.updataDisp(clock);
-        //增加网格自适应算法功能
 
         critElem = &model.getForce(step, clock);
         model.calcAccel();
         model.applyAccelBC(clock);
+        model.constrainAccel();
 
         // 第 10 步。更新整步速度。
         model.updataVel(clock);
 
         // 第 11 步。检查本增量能量平衡。
-        const ModelEnergy energy = model.checkEnergy();
+        ModelEnergy energy = model.checkEnergy();
+
+        // 候选提交后才替换当前临界单元。
+        if (const Element* next = model.adaptStep(step)) {
+            critElem = next;
+            energy.kinetic = model.kineticEnergy();
+        }
 
         // 第 12 步。递增增量计数。
         clock->upCounter();

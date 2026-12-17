@@ -456,7 +456,6 @@ double S3R::integrateSection(
         refBasis = tangentBasis(refTan);
         refJac = tangentJacobian(refTan, refBasis);
         jacobian = tangentJacobian(tangents, basis);
-        kin.strain = surfaceLogStrain(refJac, jacobian);
         kin.deformationGradient = layerGradient(
             {refTan[0], refTan[1], secDirs[0]},
             {tangents[0], tangents[1], secDirs[1]}, refBasis, basis);
@@ -468,15 +467,7 @@ double S3R::integrateSection(
             {midTan[0], midTan[1], midMotion[0]},
             {velDerivs[0], velDerivs[1], midMotion[1]}, midBasis, midBasis);
         // 层速度 v = v_m + height * d_dot，将膜、弯曲和横向剪切率送入本构。
-        kin.strainRate = {kin.velocityGradient[0][0],
-                          kin.velocityGradient[1][1],
-                          kin.velocityGradient[2][2],
-                          kin.velocityGradient[0][1] + kin.velocityGradient[1][0],
-                          kin.velocityGradient[0][2] + kin.velocityGradient[2][0],
-                          kin.velocityGradient[1][2] + kin.velocityGradient[2][1]};
-        // 对称速度梯度在半步积分。切向分量随对应的局部基输运到步末。
-        for (std::size_t c = 0; c < kin.strainRate.size(); ++c)
-            kin.strainIncrement[c] = kin.dt * kin.strainRate[c];
+        kin.setShell(surfaceLogStrain(refJac, jacobian));
 
         MaterialPointState* state = point;
         if (kin.dt > 0.0) {
@@ -484,13 +475,16 @@ double S3R::integrateSection(
             endAngle = planePolarAngle(refJac, jacobian);
             midAngle = planePolarAngle(refJac, tangentJacobian(midTan, midBasis));
             oldAngle = planePolarAngle(refJac, tangentJacobian(oldTan, tangentBasis(oldTan)));
-            // Green–Naghdi：取总极分解旋转之差，并在两个随层面的切向基之间传输。
+            // Green–Naghdi 客观应力率为 σ̇ − Ωσ + σΩ，其中 Ω = Ṙ Rᵀ。
+            // 在随壳层转动的切向基中，对面内变形梯度作极分解，用有限转角差输运张量。
+            // 这里存的是转角增量，无需除以 Δt，也不显式构造三维自旋张量。
+            // planeRot 将步初应力和张量历史转到步末基，midPlaneRot 将半步 D Δt 转到同一基。
             kin.planeRot = endAngle - oldAngle;
             kin.midPlaneRot = endAngle - midAngle;
             trials.push_back(point->makeTrial());
             state = trials.back().get();
         }
-        stress = material.updateMatPoint(kin, *state);
+        stress = material.updateMatPointShell(kin, *state);
         dz = deformedPointThickness(*state, material, stress, referenceThickness);
         detJ = jacobian[0] * jacobian[2];
         volume = reducedGaussWeight() * detJ * dz;
@@ -713,16 +707,16 @@ void S3R::getExtForce(const DistributedLoad& load, const std::string& face,
     }
 }
 
-void S3R::ComputeMass() const {
+std::vector<double> S3R::massTerms() const {
     const Material* mat; // 截面绑定的材料基类指针，仍指向实际的派生材料
     const ElementDofLayout* layout; // 单元局部节点和自由度分量的排列
     std::vector<double> mass; // 与布局同序的节点平动质量及转动惯量
 
     layout = &massInputs(mat);
     try {
-        // 按当前单元的面内规则积分质量与转动惯量，再按自由度布局累加。
+        // 按本单元规则积分，返回与局部自由度布局同序的质量与转动惯量。
         mass = explicitMass(*layout, mat);
-        addNodalMass(*layout, mass);
+        return mass;
     } catch (const std::exception& error) {
         failMass(error.what());
     }
@@ -975,14 +969,16 @@ double S3R::getTimeInc() const {
 S3R::S3R(int id, const std::vector<int>& nodeIds)
     : ShellElement(id, "S3R", nodeIds, 5, kNumGaussReduced, true) {
     if (nodeIds.size() != kNumNodes) throw std::invalid_argument("S3R requires three nodes");
+    initEdgeNeighbors(kNumNodes); // 三节点壳的三条局部边
     // 三节点线性插值的面内单点积分无需交替节点沙漏控制。
     setHourglassControl(false);
 }
 
 
-double S3R::getTimeInc(const Step& step, const TimeControl& clock) const {
+double S3R::getTimeInc(const Step& step, const TimeControl& clock, double* rawDt) const {
     const double baseDt = getTimeInc();
-    return viscousStableStep(baseDt, step, clock);
+    const double dt = viscousStableStep(baseDt, step, clock);
+    return shellTimeInc(dt, rawDt);
 }
 
 void S3R::getIntForce(const Step& step, TimeControl* clock) const {
@@ -1040,6 +1036,7 @@ void S3R::getIntForce(const Step& step, TimeControl* clock) const {
     kin.stepTime = clock->currentTime();
     kin.totalTime = clock->analysisTime();
     kin.nlgeom = step.nlgeom();
+    // 逐截面点计算面内极转角增量，供弹性和弹塑性材料按 Green–Naghdi 率更新应力，再积分内力和力矩。
     secLoads = {};
     curThick = integrateSection(*material, refShell, current, curBasis[2],
                                 directors, secDirs, refThick, kin, secLoads, trials);

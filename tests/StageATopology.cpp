@@ -197,6 +197,19 @@ void instances(const fs::path& path) {
     const auto& first = element(*a->part(), 7);
     const auto& second = element(*b->part(), 7);
     const auto& third = element(*c->part(), 7);
+    for (std::size_t i = 0; i < model.elements().size(); ++i) {
+        const Element* elem = model.elements()[i];
+        const auto loc = model.elementLocation(elem->globalElementId());
+        require(elem->globalElementId() == i + 1 && loc && loc->part == elem->part() &&
+                loc->localIndex < loc->part->elements().size() &&
+                loc->part->elements()[loc->localIndex] == elem,
+                "global element ID did not resolve to its Part slot");
+    }
+    require(first.globalElementId() != second.globalElementId() &&
+            first.globalElementId() != third.globalElementId() &&
+            second.globalElementId() != third.globalElementId() &&
+            !model.elementLocation(0) && !model.elementLocation(model.elements().size() + 1),
+            "global element IDs collided or accepted an invalid ID");
     requireTopology(first, *a->part());
     requireTopology(second, *b->part());
     requireTopology(third, *c->part());
@@ -208,6 +221,28 @@ void instances(const fs::path& path) {
             c->findElementSet("BASE")->contains(7), "instance-qualified lookup is inconsistent");
     require(first.nodeId(0) != second.nodeId(0) && second.nodeId(0) != third.nodeId(0) &&
             third.nodeId(0) != first.nodeId(0), "instance model node IDs collided");
+    for (const Instance* inst : {a, b, c}) {
+        const auto nodeId = model.nodeId(*inst, 101);
+        const auto elemId = model.elemId(*inst, 7);
+        require(nodeId && elemId && *nodeId == inst->findNode(101)->getId() &&
+                *elemId == inst->findElement(7)->globalElementId(),
+                "instance-local labels did not resolve to the correct global IDs");
+        const auto nodeAddr = model.nodeAddr(*nodeId);
+        const auto elemAddr = model.elemAddr(*elemId);
+        require(nodeAddr && nodeAddr->instance == inst && nodeAddr->localId == 101 &&
+                elemAddr && elemAddr->instance == inst && elemAddr->localId == 7,
+                "global IDs did not round-trip to the correct instance and label");
+    }
+    FemModle foreign;
+    require(!foreign.nodeId(*a, 101) && !foreign.elemId(*a, 7) &&
+            !model.nodeId(*a, -1) && !model.elemId(*a, -1) &&
+            !model.nodeAddr(-1) && !model.elemAddr(0),
+            "instance address lookup accepted an invalid ID or a foreign instance");
+    for (const Element* elem : model.elements()) {
+        if (!elem->part()->instance())
+            require(!model.elemAddr(elem->globalElementId()),
+                    "an Assembly-owned element incorrectly resolved to an instance");
+    }
     require(first.node(0)->x() == 10. && second.node(0)->x() == 20. &&
             third.node(0)->x() == 0. && std::abs(second.node(1)->y() - 1.) < 1e-10,
             "instance placement leaked to another mesh or rotation was not applied");
@@ -307,8 +342,27 @@ void instances(const fs::path& path) {
             b->part()->sections().size() == 3, "section rebuild lost or duplicated Part-owned sections");
     require(first.node(0)->numElements() == 3 && second.node(0)->numElements() == 3,
             "rebuilding topology duplicated or lost reverse links");
-    requireUnnumbered(model);
+    require(!model.dofManager().ready() && first.node(0)->globalDof(0) == 1,
+            "rebuilding topology did not preserve the stable DOF ID");
+    for (const Node* node : model.nodes())
+        require(node->activeDofs().none() && node->solveDof(0) == -1,
+                "rebuilding topology retained stale activity or a solve slot");
     require(model.buildDofManager().numDofs() == 26, "DOF rebuild changed the numbering domain");
+
+    Node* nodeC = c->findNode(101);
+    const int id = nodeC->globalDof(0);
+    for (Element* elem : c->part()->elements()) model.setMeshActive(*elem, false);
+    for (Node* node : c->part()->nodes()) model.setMeshActive(*node, false);
+    const auto& asleep = model.buildAdaptiveDofs();
+    require(asleep.numDofs() == 18 && nodeC->globalDof(0) == id &&
+            nodeC->solveDof(0) == -1 && !asleep.nodeDof(id),
+            "adaptive DOF rebuild discarded a stable ID or included a dormant node");
+    for (Node* node : c->part()->nodes()) model.setMeshActive(*node, true);
+    for (Element* elem : c->part()->elements()) model.setMeshActive(*elem, true);
+    const auto& awake = model.buildAdaptiveDofs();
+    require(awake.numDofs() == 26 && nodeC->globalDof(0) == id && nodeC->solveDof(0) > 0 &&
+            awake.nodeDof(id) && awake.nodeDof(id)->node == nodeC,
+            "reactivation did not restore the original stable DOF ID");
 }
 
 void missingInstances(const fs::path& path) {

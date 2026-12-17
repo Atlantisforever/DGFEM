@@ -25,19 +25,23 @@ Element& Part::addElement(std::unique_ptr<Element> elem) {
         for (Node* node : previous->nodes()) node->removeElement(previous);
         elements_[index] = &ref;
         elementStore_[index] = std::move(elem);
+        edgeReady_ = false;
+        massAdjOk_ = false;
         return ref;
     }
     if (elements_.size() == elements_.capacity()) elements_.reserve(elements_.size() * 2 + 1);
     if (elementStore_.size() == elementStore_.capacity()) elementStore_.reserve(elementStore_.size() * 2 + 1);
     elementIndex_.emplace(ref.getId(), elements_.size());
     try {
-        if (model_ && !definition_) model_->registerElement(&ref);
+        if (model_ && !definition_) model_->registerElement(ref, *this, elements_.size());
     } catch (...) {
         elementIndex_.erase(ref.getId());
         throw;
     }
     elements_.push_back(&ref);
     elementStore_.push_back(std::move(elem));
+    edgeReady_ = false;
+    massAdjOk_ = false;
     return ref;
 }
 
@@ -69,6 +73,10 @@ Node* Part::ownNode(std::unique_ptr<Node> node) {
 }
 
 void Part::clearElements() noexcept {
+    edgeReady_ = false;
+    massAdjOk_ = false;
+    massAdj_.clear();
+    coarseIds_.clear();
     elementIndex_.clear();
     elements_.clear();
     elementStore_.clear();
@@ -80,6 +88,7 @@ Node* Part::findDeclaredNodeByInputId(int inputId) const {
 }
 
 void Part::bindNodes() {
+    massAdjOk_ = false;
     nodes_ = declaredNodes_;
     auto nodeIndex = declaredNodeIndex_;
     for (const Element* elem : elements_)
@@ -88,6 +97,22 @@ void Part::bindNodes() {
 
     for (Node* node : nodes_)
         if (!node->part()) node->setPart(this);
+}
+
+void Part::getMassEl(int nodeId, std::vector<const Element*>& elems) const {
+    if (!massAdjOk_) {
+        massAdj_.clear();
+        for (const Element* elem : elements_) {
+            for (int id : elem->nodeIds()) massAdj_[id].push_back(elem);
+        }
+        massAdjOk_ = true;
+    }
+    const auto found = massAdj_.find(nodeId);
+    if (found != massAdj_.end()) {
+        for (const Element* elem : found->second) {
+            if (elem->meshActive()) elems.push_back(elem);
+        }
+    }
 }
 
 Section& Part::addSection(std::unique_ptr<Section> section) {

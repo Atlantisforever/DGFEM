@@ -10,7 +10,7 @@
 //   6. Prepare DOFs through the model's run entry point
 //
 // Command line:
-//   DGFEM <file.inp> [-novtk | -vtk]
+//   DGFEM <file.inp> [-novtk | -vtk] [-hg-relax] [-s4r-so3-edge] [-s4r-curvature]
 //     argv[1] = input Abaqus keyword file
 //     argv[2] = optional VTK switch; -vtk enables output, -novtk disables it
 //   When argv[1] is absent, the input path is requested from the console.
@@ -30,6 +30,7 @@
 #include <string>
 
 #include "../EngineModle/FEMModel/FemModle.h"
+#include "../EngineModle/FEMModel/Element/Structural/Shell/S4R.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -118,16 +119,30 @@ int main(int argc, char** argv) {
         inpPath = argv[1];
     }
 
-    // argv[2] controls VTK output.
-    if (argc > 2) {
-        vtkArg = argv[2];
+    bool relaxHg = false;
+    bool curvRate = false; // 固定网格 S4R 曲率增量对照
+    bool edgeSO3 = false; // 仅切换 S4R 边中点插值，与沙漏算法独立
+    for (int i=2; i<argc; ++i) {
+        vtkArg = argv[i];
+        if (vtkArg == "-s4r-curvature") {
+            curvRate = true;
+            continue;
+        }
+        if (vtkArg == "-s4r-so3-edge") {
+            edgeSO3 = true;
+            continue;
+        }
+        if (vtkArg == "-hg-relax") {
+            relaxHg = true;
+            continue;
+        }
         if (vtkArg == "-vtk" || vtkArg == "--vtk") {
             writeVtk = true;
         } else if (vtkArg == "-novtk" || vtkArg == "--no-vtk") {
             resultVtk = false;
         } else {
-            std::cerr << "Unknown VTK flag: " << vtkArg
-                      << " (use -vtk or -novtk)\n";
+            std::cerr << "Unknown option: " << vtkArg << " (use -vtk, -novtk, -hg-relax -s4r-so3-edge or -s4r-curvature)\n";
+            return 2;
         }
     }
 
@@ -173,6 +188,27 @@ int main(int argc, char** argv) {
     // reports malformed files, so an empty mesh alone is not a read failure.
 
     // ---- Step 4: print what has been read ------------------------------------
+    if (relaxHg || edgeSO3 || curvRate) {
+        if (curvRate && !model.adaptCfg().empty()) {
+            std::cerr << "-s4r-curvature requires a fixed mesh\n";
+            return 6;
+        }
+        // 自适应换网格尚未实现松弛支路历史的回投，避免静默丢失历史。
+        if (relaxHg && !model.adaptCfg().empty()) {
+            std::cerr << "-hg-relax requires a fixed mesh\n";
+            return 6;
+        }
+        for (auto* elem : model.elements()) {
+            auto* shell = dynamic_cast<DGFEM::S4R*>(elem);
+            if (!shell) continue;
+            if (relaxHg) shell->enableRelaxHg();
+            if (curvRate && shell->type()=="S4R") shell->enableCurvature();
+            if (edgeSO3) shell->enableEdgeSO3();
+        }
+        if (relaxHg) std::cout << "S4R hourglass: integral relaxation\n";
+        if (curvRate) std::cout << "S4R incremental curvature and finite drilling angle\n";
+        if (edgeSO3) std::cout << "S4R edge rotation: SO(3)\n";
+    }
     model.summary(std::cout);
 
     // ---- Step 5: VTK output, gated by the control variable -------------------

@@ -2,6 +2,7 @@
 
 #include "../EngineModle/FEMModel/tool/set/Sets.h"
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -16,6 +17,7 @@ class Node;
 class Element;
 class Section;
 class Instance;
+class AdaptiveMesh;
 
 // Part：有限元模型的组成部分（对应 Abaqus 的 *PART）
 //
@@ -59,6 +61,8 @@ public:
     Element& addElement(std::unique_ptr<Element> elem);
     const std::vector<Element*>& elements() const { return elements_; }
     int numElements() const { return static_cast<int>(elements_.size()); }
+    bool edgeReady() const noexcept { return edgeReady_; }
+    const std::unordered_set<std::size_t>& coarseIds() const noexcept { return coarseIds_; }
 
     // ---- 节点：读取时记录声明，拓扑绑定时合并单元引用 ----
     const std::vector<Node*>& nodes() const { return nodes_; }
@@ -88,13 +92,21 @@ public:
 private:
     friend class FemModle;
     friend class Instance;
+    friend class AdaptiveMesh;
     void setInstance(const Instance* instance) { instance_ = instance; }
     Node* ownNode(std::unique_ptr<Node> node);
     void clearElements() noexcept;
+    void getMassEl(int nodeId, std::vector<const Element*>& elems) const;
     Section& resolveSection(const Section& declaration);
 
     std::string name_;
     bool definition_ = false;
+    bool edgeReady_ = false; // 初始共边邻接是否已构建
+    // 模型节点号到本 Part 单元的拓扑索引，装配查询按激活状态过滤。
+    mutable bool massAdjOk_ = false;
+    mutable std::unordered_map<int, std::vector<const Element*>> massAdj_;
+    // 粗化拓扑候选。按全局母单元号去重，保存直接子单元均为当前激活叶单元的休眠母单元。
+    std::unordered_set<std::size_t> coarseIds_;
 
     // 类间联络。两个回指均为非拥有指针。
     FemModle* model_ = nullptr;          // 加入或替换计算单元时，同步更新模型的单元视图

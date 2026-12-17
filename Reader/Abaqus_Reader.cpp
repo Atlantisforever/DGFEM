@@ -150,6 +150,7 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         } catch (const std::exception& ex) {
             std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
                       << " failed: " << ex.what() << "\n";
+            if (rec.name == "DGFEM ADAPTIVITY") return false;
             recordUnknown(rec);
         } catch (...) {
             std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
@@ -195,6 +196,10 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
 
 void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string& k = rec.name;
+    if (k == "DGFEM ADAPTIVITY") {
+        handleAdapt(rec, model, ctx);
+        return;
+    }
     if (ctx.discardInstance) {
         // 无效实例的节点、单元和集合不能落进 Assembly 作用域。
         if (k == "END INSTANCE") ctx.discardInstance = false;
@@ -1543,6 +1548,74 @@ void Abaqus_Reader::handleFixedMassScaling(const KeywordRecord& rec, FemModle& m
         model.massScalings().back().get());
 }
 
+void Abaqus_Reader::handleAdapt(const KeywordRecord& rec, FemModle& model, const Context& ctx) {
+    if (!model.steps().empty() || ctx.currentPart || ctx.currentInstance ||
+        ctx.inAssembly || ctx.discardInstance)
+        throw std::runtime_error("place the adaptivity card at model level before the first STEP");
+
+    AdaptConfig cfg;
+    cfg.instName = trim(rec.option("INSTANCE"));
+    cfg.elset = trim(rec.option("ELSET"));
+    cfg.stepName = trim(rec.option("STEP"));
+    if (cfg.instName.empty() || cfg.elset.empty() ||
+        (rec.hasOption("STEP") && cfg.stepName.empty()))
+        throw std::runtime_error("INSTANCE and ELSET are required and STEP cannot be blank");
+    for (const auto& [key, value] : rec.options) {
+        if (key != "INSTANCE" && key != "ELSET" && key != "STEP")
+            throw std::runtime_error("unknown adaptivity option " + key);
+    }
+
+    for (const auto& line : rec.rawLines) {
+        const auto cols = splitComma(line);
+        const std::string key = toUpper(trim(cols.front()));
+        if (key == "FREQUENCY" || key == "MAX LEVEL") {
+            int& option = key == "FREQUENCY" ? cfg.freq : cfg.maxLevel;
+            if (option != 0 || cols.size() != 2)
+                throw std::runtime_error("expected one positive integer for " + key);
+            const char* first = cols[1].data();
+            const char* last = first + cols[1].size();
+            if (first != last && *first == '+') ++first;
+            const auto num = std::from_chars(first, last, option);
+            if (num.ec != std::errc{} || num.ptr != last || option < 1)
+                throw std::runtime_error("expected one positive integer for " + key);
+            continue;
+        }
+        const bool coarse = key == "COARSEN THRESHOLD";
+        if ((!coarse && key != "CRITERION") || cols.size() != 3)
+            throw std::runtime_error("invalid adaptivity data line '" + line + "'");
+        double value;
+        const std::string method = toUpper(trim(cols[1]));
+        const char* first = cols[2].data();
+        const char* last = first + cols[2].size();
+        if (first != last && *first == '+') ++first;
+        const auto num = std::from_chars(first, last, value);
+        if (num.ec != std::errc{} || num.ptr != last || !std::isfinite(value) || value <= 0.)
+            throw std::runtime_error("expected a positive finite threshold for " + method);
+
+        if (!coarse && method == "JACOBIAN RATIO") {
+            if (cfg.jacRatio) throw std::runtime_error("duplicate JACOBIAN RATIO");
+            cfg.jacRatio = value;
+            continue;
+        }
+        const bool shell = method == "ANGLE CHANGE" || method == "THICKNESS CHANGE";
+        const bool known = shell || (coarse ? method == "STRESS JUMP" || method == "PEEQ JUMP"
+                                            : method == "MAX IP MISES" || method == "MAX IP PEEQ");
+        if (!known) throw std::runtime_error("unsupported " + key + " method " + method);
+        auto& rules = coarse ? cfg.coarsen : cfg.refine;
+        for (const auto& rule : rules)
+            if (rule.method == method) throw std::runtime_error("duplicate " + key + " method " + method);
+        rules.push_back({method, value});
+    }
+    if (!cfg.freq || !cfg.maxLevel || cfg.refine.empty())
+        throw std::runtime_error("FREQUENCY, MAX LEVEL and a refinement CRITERION are required");
+    for (const auto& coarse : cfg.coarsen)
+        for (const auto& refine : cfg.refine)
+            if (coarse.method == refine.method && coarse.value >= refine.value)
+                throw std::runtime_error("coarsening threshold must be below refinement threshold for " +
+                                         coarse.method);
+    model.adaptCfg_.push_back(std::move(cfg));
+}
+
 void Abaqus_Reader::handleBulkViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     if (ctx.currentStepIndex < 0) {
         std::cerr << "[Abaqus_Reader] WARNING: *BULK VISCOSITY outside *STEP ignored\n";
@@ -1603,6 +1676,8 @@ void Abaqus_Reader::handleOrientation(const KeywordRecord& rec, FemModle& model)
 }
 
 void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    if (ctx.currentStepIndex>=0 && toUpper(rec.option("OP"))=="NEW")
+        model.steps().at(ctx.currentStepIndex)->clearPriorBC();
     const std::string type = toUpper(rec.option("TYPE", "DISPLACEMENT"));
     const std::string ampName = rec.option("AMPLITUDE");   // AMPLITUDE= 引用随 BC 保存
     for (const auto& line : rec.rawLines) {

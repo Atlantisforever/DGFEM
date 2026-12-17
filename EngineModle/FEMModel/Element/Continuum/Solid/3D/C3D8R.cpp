@@ -171,7 +171,7 @@ void C3D8R::initializeIntegrationPoints(const Material& mat) {
     point->setDetJ(geom.volume / centerWeight);
 }
 
-void C3D8R::ComputeMass() const {
+std::vector<double> C3D8R::massTerms() const {
     const Material* mat; // 截面绑定的材料，经材料基类接口访问
     const ElementDofLayout* layout; // 局部节点与自由度在质量向量中的排列
     std::vector<double> mass; // 与自由度布局同序的节点集中质量
@@ -179,7 +179,7 @@ void C3D8R::ComputeMass() const {
     layout = &massInputs(mat);
     mat = &solidMaterial(mat);
     mass = explicitMass(*layout, *mat);
-    addNodalMass(*layout, mass);
+    return mass;
 }
 
 std::vector<double> C3D8R::explicitMass(const ElementDofLayout& layout, const Material& material) const {
@@ -236,8 +236,10 @@ double C3D8R::getTimeInc() const {
     return stableTimeInc(nullptr, 0.0);
 }
 
-double C3D8R::getTimeInc(const Step& step, const TimeControl& clock) const {
-    return stableTimeInc(step.bulkViscosity(), clock.usedDt());
+double C3D8R::getTimeInc(const Step& step, const TimeControl& clock, double* rawDt) const {
+    const double dt = stableTimeInc(step.bulkViscosity(), clock.usedDt());
+    if (rawDt) *rawDt = dt;
+    return dt;
 }
 
 double C3D8R::stableTimeInc(const BulkViscosity* visc, double dt) const {
@@ -352,7 +354,7 @@ std::unique_ptr<MaterialPointState> C3D8R::updateMaterialPoint(
     std::unique_ptr<MaterialPointState> trial; // 本增量的应力和历史变量，装配完成后提交
 
     trial = point.makeTrial();
-    material.updateSolidPoint(kin, *trial);
+    material.updateMatPointSolid(kin, *trial);
     trial->setDetJ(current.volume / centerWeight);
     return trial;
 }

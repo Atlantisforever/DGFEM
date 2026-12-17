@@ -202,6 +202,7 @@ add_executable(DGFEM
     Reader/Reader.cpp
     EngineModle/FEMModel/FemModle.cpp
     EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
+    EngineModle/FEMModel/AdaptiveMesh/ShellConstraints.cpp
 )
 
 file(GLOB INTERACTION_SOURCES CONFIGURE_DEPENDS
@@ -288,6 +289,10 @@ if(DGFEM_BUILD_S4R_VERIFICATION)
     list(REMOVE_ITEM DGFEM_S4R_SOURCES "doing/main.cpp")
     add_executable(DGFEMS4RVerification tests/S4RVerification.cpp ${DGFEM_S4R_SOURCES})
     target_include_directories(DGFEMS4RVerification PRIVATE ${DGFEM_S4R_INCLUDE_DIRS})
+    enable_testing()
+    add_executable(DGFEMShellKin tests/ShellKinematics.cpp ${DGFEM_S4R_SOURCES})
+    target_include_directories(DGFEMShellKin PRIVATE ${DGFEM_S4R_INCLUDE_DIRS})
+    add_test(NAME DGFEM.ShellKinematics COMMAND DGFEMShellKin)
 endif()
 
 

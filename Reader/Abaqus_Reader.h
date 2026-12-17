@@ -141,6 +141,7 @@ private:
     void handleFilter(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleFixedMassScaling(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void handleBulkViscosity(const KeywordRecord& rec, FemModle& model, Context& ctx);
+    void handleAdapt(const KeywordRecord& rec, FemModle& model, const Context& ctx);
     void handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx);
     // 局部截面由 Part 持有，外部截面作为 Assembly 的布置声明登记。
     void handleSolidSection(const KeywordRecord& rec, FemModle& model, Context& ctx);

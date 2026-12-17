@@ -17,8 +17,15 @@ public:
     double prevHalfTime() const { return prevHalfTime_; } // t^(n-1/2)，首增量前为步初时刻
     double halfTime() const { return halfTime_; }         // t^(n+1/2)
     double dt() const { return dt_; }
+    double rawDt() const { return rawDt_; } // 所有活动单元未补偿步长的最小值
     double nextDt() const; // 下一增量受分析步终点和精确输出时刻约束。
     double prevDt() const { return prevDt_; } // 上一次实际增量 Δt^(n-1/2)
+    // 同一时刻重算内力时不重复推进本构。
+    TimeControl forceClock() const {
+        TimeControl copy = *this;
+        copy.usedDt_ = 0.;
+        return copy;
+    }
     double usedDt() const { return usedDt_; } // 本次实际增量 Δt^(n+1/2)
     double halfDt() const { return 0.5 * usedDt_; } // 本次实际增量的一半
     // 式 (6.2.1)：Δt^n = t^(n+1/2) - t^(n-1/2) = halfTime() - prevHalfTime()。
@@ -34,7 +41,8 @@ public:
 
     void beginStep(double totalTime, double stepStartTime);
     void setTotalTime(double t) { totalTime_ = t; }
-    void setDt(double dt) { dt_ = dt; }
+    void setDt(double dt) { setDt(dt, dt); }
+    void setDt(double dt, double raw) { dt_ = dt; rawDt_ = raw; }
     void setMaxDt(double dt) { maxDt_ = dt; }
     void setTimeMark(double mark) { timeMark_ = mark; }
     void setOutputInterval(double interval) { outputInterval_ = interval; }
@@ -57,7 +65,8 @@ private:
     double time_ = 0.0;
     double prevHalfTime_ = 0.0;
     double halfTime_ = 0.0; // 最近一次增量的步内半步时刻
-    double dt_ = 0.0;     // 下一次推进采用的增量
+    double dt_ = 0.0;     // 输出时刻和步长上限截断前的目标增量
+    double rawDt_ = 0.0;  // 未补偿估计，仅供对照
     double maxDt_ = 0.0; // 用户给定的最大推进增量
     double prevDt_ = 0.0;
     double usedDt_ = 0.0; // 最近一次推进实际使用的增量

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 #include <memory>
@@ -12,6 +13,8 @@
 namespace DGFEM {
 class Node;
 class Part;
+class FemModle;
+class AdaptiveMesh;
 class Section;
 class Material;
 class TimeControl;
@@ -36,7 +39,7 @@ ElementNodeCount connectivityNodeCount(const std::string& type);
 //
 // 数据分组：
 //   - 拓扑：nodeIds_ 保存连接编号，nodes_ 由 buildTopology 按连接顺序绑定
-//   - 类型描述：dimension_/category_/vtkType_/numGaussPoints_/reducedIntegration_
+//   - 类型描述：dimension_/category_/vtkType_/rulePointCount_/reducedIntegration_
 //     （构造时由工厂经派生类构造函数传入，基类只读）
 //   - 积分点：integrationPoints_ —— 唯一存储，基类拥有其生命周期；
 //     allocateIntegrationPoints 统一分配，派生类只补充几何/积分信息
@@ -78,6 +81,21 @@ public:
 
     // ---- 标识 ----
     int getId() const { return id_; }
+    // 模型内从 1 起连续登记，源 Part 的模板单元为 0。
+    std::size_t globalElementId() const { return globalElementId_; }
+    // 共边邻居。每条局部边预留两个槽，按边号和半边顺序存放。
+    struct EdgeNeighbor {
+        std::size_t elementId = 0; // 邻居全局编号，0 表示空槽
+        int edgeIndex = -1;        // 邻居的局部边号，从 0 开始
+        int coarseHalf = -1;       // 粗邻居边上的前半段 0 或后半段 1
+        bool reversed = false;     // 两侧局部边的方向是否相反
+    };
+    static constexpr std::size_t kNeighborsPerEdge = 2;
+    const std::vector<EdgeNeighbor>& edgeNeighbors() const noexcept { return edgeAdj_; }
+    std::size_t parentId() const noexcept { return parentId_; }
+    const std::array<std::size_t, 4>& childIds() const noexcept { return childIds_; }
+    int level() const noexcept { return level_; }
+    bool meshActive() const noexcept { return active_; }
     const std::string& type() const { return type_; }
     // 不依赖截面的基础布局；截面相关单元在此返回 nullopt，避免返回不完整布局。
     virtual std::optional<ElementDofLayout> dofLayout() const;
@@ -116,7 +134,10 @@ public:
     // 是否缩减积分（S4R 的 "R" = Reduced integration）；
     // 缩减积分单元通常配合沙漏控制使用。
     bool reducedIntegration() const { return reducedIntegration_; }
-    int  numGaussPoints() const { return numGaussPoints_; }
+    // 单元基础积分规则的点数。对壳单元，此值表示面内积分点数。
+    int  numGaussPoints() const { return rulePointCount_; }
+    // 实际分配的材料积分点数。包含壳截面厚度积分，初始化前为 0。
+    std::size_t materialPointCount() const { return integrationPoints_.size(); }
     // Keep category metadata in the polymorphic base so diagnostics remain
     // valid when new element families are added.
     static constexpr std::size_t categoryCount() {
@@ -135,7 +156,7 @@ public:
         return integrationPoints_;
     }
     MaterialPointState* integrationPoint(int g) const {
-        return g < static_cast<int>(integrationPoints_.size())
+        return g >= 0 && g < static_cast<int>(integrationPoints_.size())
                    ? integrationPoints_[static_cast<size_t>(g)] : nullptr;
     }
     // 校验积分点指针仍属于本单元且索引未错配。
@@ -145,6 +166,13 @@ public:
 
     // 建立积分点及其材料状态（派生类实现各自的积分方案）
     virtual void initializeIntegrationPoints(const Material& mat) = 0;
+    // 自适应映射由具体单元定义。未实现的单元拒绝映射，避免误用壳单元的积分规则。
+    virtual std::unique_ptr<Element> makeChild(int id, const std::vector<int>& ids) const;
+    virtual void mapNode(Node& dst, const std::vector<Node*>& src) const;
+    // 细化时由子单元接收母单元状态。
+    virtual void mapRefine(const Element& parent);
+    // 粗化时由母单元接收同组全部子单元的状态。
+    virtual void mapCoarsen(const std::vector<const Element*>& children);
     void clearIntegrationPoints();
 
     // ---- 截面（材料、厚度等经 Section 间接持有）----
@@ -155,15 +183,36 @@ public:
     // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
 
-    // 显式质量入口，由派生单元实现各自的质量算法。
-    virtual void ComputeMass() const = 0;
+    // 兼容直接装配入口。各类型的质量算法由 massTerms() 提供。
+    virtual void ComputeMass() const;
+    // 只计算单元贡献，顺序与当前 ElementDofLayout 一致。
+    virtual std::vector<double> massTerms() const;
     virtual double getTimeInc() const;
-    virtual double getTimeInc(const Step&, const TimeControl&) const { return getTimeInc(); }
+    // 返回单元目标步长。rawDt 可选，用于记录补偿前的稳定步长估计。
+    virtual double getTimeInc(const Step&, const TimeControl&, double* rawDt = nullptr) const {
+        const double dt = getTimeInc();
+        if (rawDt) *rawDt = dt;
+        return dt;
+    }
     virtual void getIntForce(const Step& step, TimeControl* clock) const;
     virtual void getExtForce(const DistributedLoad& load, const std::string& face,
                              double magnitude, bool nlgeom) const;
 
+private:
+    friend class FemModle;
+    friend class AdaptiveMesh;
+    std::size_t globalElementId_ = 0;
+    std::vector<EdgeNeighbor> edgeAdj_; // 共边邻接，每条边两个槽，通过全局编号查找邻居
+    std::size_t parentId_ = 0;              // 直接母单元的全局编号，原始单元为 0
+    std::array<std::size_t, 4> childIds_{}; // 一分四的子单元全局编号，粗化后保留
+    int level_ = 0;                        // 本单元的细化等级，原始单元为 0
+    bool active_ = true;                   // 网格激活状态，供自适应拓扑提交更新
+
 protected:
+    // 由具体单元按自身拓扑指定边数。每条边最多连接两个细一级的邻居。
+    void initEdgeNeighbors(std::size_t edgeCount) {
+        edgeAdj_.resize(edgeCount * kNeighborsPerEdge);
+    }
     // 校验质量组装所需的布局、材料和积分点，返回本单元的自由度布局。
     const ElementDofLayout& massInputs(const Material*& mat) const;
     // 按局部自由度布局，把已算好的质量和惯量累加到节点。
@@ -172,8 +221,8 @@ protected:
     // 供尚未实现显式质量算法的派生单元报告错误。
     [[noreturn]] void rejectMass() const;
 
-    // 派生类初始化积分点的统一入口：按 numGaussPoints_ 分配积分点状态并完成
-    // 公共部分（历史变量按材料分配、绑定本构、写回程指针），返回指针数组
+    // 默认按基础规则点数分配，也可显式指定总点数。
+    // 此入口分配材料历史变量、绑定本构和回指，并返回积分点指针数组。
     // 供派生类补充几何/积分信息（自然坐标、权重、detJ）
     std::vector<MaterialPointState*>& allocateIntegrationPoints(const Material& mat);
     std::vector<MaterialPointState*>& allocateIntegrationPoints(const Material& mat, std::size_t count);
@@ -186,13 +235,14 @@ protected:
     std::vector<int> nodeIds_;                        // buildTopology() 按此编号从模型查找节点
     std::vector<Node*> nodes_;                        // 非拥有节点指针，与 nodeIds_ 顺序相同，供单元读取节点状态
     bool connectorGroundAtFirstEnd_ = false;
+    std::array<double,2> shearRef_{}; // 自适应壳的横剪初始偏置，在局部切平面内表示
 
     int dimension_ = 0;                               // 1=杆梁, 2=平面/壳, 3=实体
     Category category_ = Category::Unknown;
     GeometryShape geometryShape_ = GeometryShape::Unknown;
 
     int vtkType_ = -1;                                // VTK legacy cell type
-    int numGaussPoints_ = 0;                          // 积分点数量
+    int rulePointCount_ = 0;                         // 基础积分规则点数，壳单元为面内点数
     bool reducedIntegration_ = false;                 // 缩减积分标志
     bool hourglassControl_ = true;                    // 沙漏控制开关
 

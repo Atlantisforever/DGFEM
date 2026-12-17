@@ -114,6 +114,32 @@ const ElementDofLayout& Element::massInputs(const Material*& mat) const {
     }
 }
 
+std::unique_ptr<Element> Element::makeChild(int, const std::vector<int>&) const {
+    throw std::logic_error("adaptive child creation unavailable for " + type());
+}
+
+void Element::mapNode(Node&, const std::vector<Node*>&) const {
+    throw std::logic_error("adaptive node mapping unavailable for " + type());
+}
+
+void Element::mapRefine(const Element&) {
+    throw std::logic_error("refinement state mapping unavailable for " + type());
+}
+
+void Element::mapCoarsen(const std::vector<const Element*>&) {
+    throw std::logic_error("coarsening state mapping unavailable for " + type());
+}
+
+void Element::ComputeMass() const {
+    if (!meshActive()) return;
+    const auto mass = massTerms();
+    addNodalMass(part_->model()->dofManager().layout(*this), mass);
+}
+
+std::vector<double> Element::massTerms() const {
+    rejectMass();
+}
+
 void Element::addNodalMass(const ElementDofLayout& layout, const std::vector<double>& mass) const {
     std::size_t nDof;
     const ElementDofEntry* entry;
@@ -149,7 +175,7 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
                  int numGaussPoints, bool reducedIntegration)
     : id_(id), type_(std::move(type)), nodeIds_(nodeIds),
       dimension_(dimension), category_(category), vtkType_(vtkType),
-      numGaussPoints_(numGaussPoints), reducedIntegration_(reducedIntegration) {
+      rulePointCount_(numGaussPoints), reducedIntegration_(reducedIntegration) {
     const std::string t = type_;
     // 几何形状只由单元拓扑决定；按“一维 -> 二维 -> 三维”顺序匹配，
     // 避免同一类型被前面的分支抢先命中（如 COH3D6 是楔形而非三角形）。
@@ -389,7 +415,7 @@ const char* Element::categoryName(Category category) {
 }
 
 std::vector<MaterialPointState*>& Element::allocateIntegrationPoints(const Material& mat) {
-    const size_t count = numGaussPoints_ > 0 ? static_cast<size_t>(numGaussPoints_) : size_t{0};
+    const size_t count = rulePointCount_ > 0 ? static_cast<size_t>(rulePointCount_) : size_t{0};
     return allocateIntegrationPoints(mat, count);
 }
 

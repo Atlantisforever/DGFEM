@@ -76,9 +76,9 @@ void ExplicitStatus::beginStep(const Step& step, const TimeControl& clock) {
     row << std::scientific << std::uppercase << std::setprecision(6)
         << "\n STEP " << stepNum_ << "  " << step.name()
         << "  ORIGIN " << clock.stepStart() << "  DURATION " << clock.totalTime()
-        << "\n INITIAL STABLE INCREMENT " << clock.dt()
+        << "\n INITIAL STABLE INCREMENT " << clock.rawDt()
         << "  FIRST INCREMENT " << clock.nextDt() << "\n\n"
-        << " INCREMENT     STEP TIME    TOTAL TIME   CPU TIME (s)      STABLE DT"
+        << " INCREMENT     STEP TIME    TOTAL TIME   CPU TIME (s)         RAW DT      TARGET DT"
            "        USED DT  KINETIC ENERGY  CRITICAL ELEMENT (INSTANCE/PART)\n";
     std::cout << row.str() << std::flush;
 }
@@ -112,7 +112,8 @@ void ExplicitStatus::writeRow(const TimeControl& clock, const Element& critElem,
     } else {
         row << '-';
     }
-    row << std::scientific << std::setprecision(6) << std::setw(15) << clock.dt()
+    row << std::scientific << std::setprecision(6) << std::setw(15) << clock.rawDt()
+        << std::setw(15) << clock.dt()
         << std::setw(15);
     if (clock.stepCount() == 0) row << '-';
     else row << clock.usedDt();

@@ -3,6 +3,7 @@
 #include "MaterialPointKinematics.h"
 #include "../IntegrationPointState/PlasticMaterialPointState.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -23,6 +24,18 @@ PlaneStress returnStress(const PlaneStress& trial, double pressureModulus, doubl
 PlasticMaterial::PlasticMaterial(std::string name, std::vector<std::array<double, 2>> hardening)
     : Material(std::move(name)), hardening_(std::move(hardening)) {}
 
+double PlasticMaterial::shellHgRatio(const MaterialPointState& state) const {
+    // J2 比例加载下的割线近似。使用步初屈服面，卸载到零应力时仍保留稳定化刚度。
+    double ep, yield, shear;
+    ep = state.equivalentPlasticStrain().value_or(0.);
+    if (ep == 0.) return 1.;
+    yield = yieldStress(ep);
+    shear = young() / (2. * (1. + poisson()));
+    if (!(yield > 0.) || !std::isfinite(ep) || ep < 0.)
+        throw std::runtime_error("invalid plastic state for shell hourglass control");
+    return yield / (yield + 3. * shear * ep);
+}
+
 double PlasticMaterial::yieldStress(double equivalentPlasticStrain) const {
     for (std::size_t i = 1; i < hardening_.size(); ++i) {
         const auto& right = hardening_[i];
@@ -33,7 +46,7 @@ double PlasticMaterial::yieldStress(double equivalentPlasticStrain) const {
     return hardening_.back()[0];
 }
 
-void PlasticMaterial::updateSolidPoint(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
+void PlasticMaterial::updateMatPointSolid(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
     std::array<double, 6> dev;
     double* hist; // 三维 J2 更新只需要累计等效塑性应变
     double mean, norm, equiv, shear, low, high, mid, scale;
@@ -82,8 +95,38 @@ std::array<double, 3> PlasticMaterial::computeStress(
     return stress;
 }
 
-std::array<double, 3> PlasticMaterial::updateMatPoint(const MaterialPointKinematics& kin,
-                                                       MaterialPointState& state) const {
+void PlasticMaterial::mapShell(MaterialPointState& point, double angle) const {
+    if (point.historySize()!=historySize()) throw std::runtime_error("invalid shell history");
+    mapPlane(point,angle);
+    // PEEQ 和厚向塑性应变为标量，面内塑性工程剪应变按张量旋转。
+    double* h=point.history();
+    const auto ep=rotatePlaneTensor({h[1],h[2],.5*h[3]},angle);
+    h[1]=ep[0];
+    h[2]=ep[1];
+    h[3]=2.*ep[2];
+    if (!std::isfinite(h[0]) || h[0]<0. || point.vonMises()>yieldStress(h[0])*(1.+1.e-7))
+        throw std::runtime_error("inadmissible plastic shell state");
+}
+
+int PlasticMaterial::shellSubsteps(const MaterialPointKinematics& kin,
+                                   const MaterialPointState& state) const {
+    const auto& de = kin.strainIncrement; // 工程剪切量位于第 4 槽
+    double size, yield, count; // 面内张量范数、步初屈服应力、局部积分次数估计
+    if (kin.dt == 0.) return 1;
+    if (!supportsPlaneStress() || state.historySize() != historySize())
+        throw std::runtime_error("invalid shell plastic point");
+    size = std::hypot(de[0], de[1], de[3] / std::sqrt(2.));
+    yield = yieldStress(state.history()[0]);
+    if (!std::isfinite(size) || !std::isfinite(yield) || yield < 0.)
+        throw std::runtime_error("invalid shell strain increment or yield stress");
+    if (size == 0.) return 1;
+    // 以半个单轴屈服应变为局部尺度。128 是开销上限，不改变显式时间步。
+    count = yield > 0. ? 2. * young() * size / yield : 128.;
+    return static_cast<int>(std::clamp(std::ceil(count), 1., 128.));
+}
+
+std::array<double, 3> PlasticMaterial::updateMatPointShell(const MaterialPointKinematics& kin,
+                                                           MaterialPointState& state) const {
     if (kin.dt == 0.0) return {state.stress(0), state.stress(1), state.stress(2)};
     if (!supportsPlaneStress() || state.historySize() != historySize())
         throw std::runtime_error("plane stress plasticity requires an isotropic hardening table and point history");

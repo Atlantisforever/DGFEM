@@ -142,6 +142,8 @@ def make_deck(case, mode, plastic, nx=1, ny=1, length=10., width=10., radius=0.,
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--resolve-ramp", action="store_true",
+                        help="Limit the increment of the analytic ramp tests to 1e-8 s")
     args = parser.parse_args()
     args.directory.mkdir(parents=True, exist_ok=True)
     cases = [
@@ -164,6 +166,8 @@ def main():
         writer.writerow(("case", "loading", "plastic", "nx", "ny", "duration_s", "thickness_mm"))
         for case in cases:
             deck, metadata = make_deck(*case)
+            if args.resolve_ramp and case[1] in ("pull","shear","section_bend"):
+                deck = deck.replace(", 5e-05\n*BULK", ", 5e-05, , 1e-8\n*BULK")
             (args.directory / (case[0] + ".inp")).write_text(deck, encoding="ascii")
             writer.writerow(metadata)
 

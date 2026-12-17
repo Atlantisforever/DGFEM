@@ -17,6 +17,8 @@ struct OutputFrame {
     const Step& step;
     const TimeControl& time;
     const std::vector<const OutputRequest*>& requests;
+    std::size_t stepNo = 1;   // 分析步编号，从 1 开始
+    std::size_t stepFrame = index; // 分析步内帧编号，从 0 开始
 };
 
 // 由 OutputManager 持有，派生类实现各自的文件格式。

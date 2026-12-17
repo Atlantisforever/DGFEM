@@ -33,11 +33,12 @@ bool OutputManager::writeInitialMesh(const FemModle& model,
 void OutputManager::writeFrame(const FemModle& model, const Step& step, const TimeControl& time,
                                const std::vector<const OutputRequest*>& requests) {
     if (!frames_ || requests.empty()) return;
-    const OutputFrame frame{nextFrame_, step, time, requests};
+    const OutputFrame frame{nextFrame_, step, time, requests, stepNo_, stepFrame_};
     if (!vtk_->writeFrame(model, frame)) {
         throw std::runtime_error("could not write VTK result frame " + std::to_string(frame.index));
     }
     ++nextFrame_;
+    ++stepFrame_;
 }
 
 } // namespace DGFEM

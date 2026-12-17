@@ -8,14 +8,18 @@
 namespace DGFEM {
 
 void Node::addDofMass(int component, double value) {
-    if (!activeMechDof(component)) {
+    sumMass(mass_, component, value);
+}
+
+void Node::sumMass(Mass& mass, int comp, double val) const {
+    if (!meshActive() || !activeMechDof(comp)) {
         throw std::runtime_error("mass contribution targets an inactive or non-mechanical DOF");
     }
-    const double total = mass_[component] + value;
-    if (value < 0.0 || !std::isfinite(total)) {
+    const double total = mass[comp] + val;
+    if (val < 0.0 || !std::isfinite(total)) {
         throw std::runtime_error("invalid mass or inertia contribution at node " + std::to_string(id_));
     }
-    mass_[component] = total;
+    mass[comp] = total;
 }
 
 void Node::clearForce() noexcept {

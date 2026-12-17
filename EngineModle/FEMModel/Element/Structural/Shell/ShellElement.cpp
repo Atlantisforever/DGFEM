@@ -1,4 +1,7 @@
 #include "ShellElement.h"
+#include "../../../FemModle.h"
+#include "../../../../../Core/Part.h"
+#include <algorithm>
 
 #include "../../../../../Core/Section.h"
 #include "../../../../../Core/MaterialPointState.h"
@@ -10,6 +13,20 @@
 #include <utility>
 
 namespace DGFEM {
+
+double ShellElement::shellTimeInc(double dt, double* rawDt) const {
+    constexpr double alpha = 0.5; // P36 试验值，设为 0 可取消补偿。放大后不保证稳定。
+    if (rawDt) *rawDt = dt;
+    if (level() == 0 || !parentId()) return dt;
+    const auto count = nodes().size();
+    if (count != 3 && count != 4) return dt;
+    if (!part() || !part()->model()) throw std::logic_error("missing adaptive shell model");
+    const auto& kids = part()->model()->elemById(parentId()).childIds();
+    if (kids.size() != 4 || std::find(kids.begin(), kids.end(), 0) != kids.end() ||
+        std::find(kids.begin(), kids.end(), globalElementId()) == kids.end())
+        return dt;
+    return dt * std::exp2(alpha * level());
+}
 
 ShellElement::ShellElement(int id, std::string type, const std::vector<int>& nodeIds,
                            int vtkType, int numGaussPoints, bool reducedIntegration)

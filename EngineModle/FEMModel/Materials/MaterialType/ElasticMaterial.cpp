@@ -8,12 +8,12 @@
 
 namespace DGFEM {
 
-void ElasticMaterial::updateSolidPoint(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
+void ElasticMaterial::updateMatPointSolid(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
     solidElasticPredictor(kin, trial);
 }
 
-std::array<double, 3> ElasticMaterial::updateMatPoint(const MaterialPointKinematics& kin,
-                                                       MaterialPointState& state) const {
+std::array<double, 3> ElasticMaterial::updateMatPointShell(const MaterialPointKinematics& kin,
+                                                           MaterialPointState& state) const {
     if (kin.dt == 0.0) return {state.stress(0), state.stress(1), state.stress(2)};
     const auto stress = planeElasticTrial(kin, state);
     state.setStress(stress.data());

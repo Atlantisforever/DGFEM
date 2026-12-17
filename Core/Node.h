@@ -12,6 +12,7 @@ class Element;
 class Part;
 class DofManager;
 class FemModle;
+class AdaptiveMesh;
 
 // 节点：自持数值 + 拓扑指针的实体对象
 //
@@ -72,13 +73,22 @@ public:
         : Node(id, id, x, y, z) {}
     Node(int id, int externalId, double x, double y, double z)
         : id_(id), externalId_(externalId), globalDofs_(kMaxDof, -1),
-          xyz_{x, y, z}, inputCoordinates_{x, y, z} {}
+          xyz_{x, y, z}, inputCoordinates_{x, y, z} {
+        solveDofs_.fill(-1);
+    }
 
     int getId() const { return id_; }           // 模型内唯一节点编号
     int externalId() const { return externalId_; }  // INP 中的原始节点号（作用域内唯一）
 
-    // ---- 节点自由度槽位 -> 整体方程号映射（组装专用）----
-    // 对常规 Abaqus DOF，内部槽位为 Abaqus DOF 编号减一；-1 表示该自由度未激活/未编号。
+    struct Origin {
+        std::array<int, 2> endIds{}; // 生成边中点的两端全局节点号，按编号排序
+        std::size_t parentId = 0;   // 生成中心点的母单元全局编号
+    };
+    const Origin& origin() const noexcept { return origin_; }
+    bool hanging() const noexcept { return hanging_; }
+    bool meshActive() const noexcept { return active_; }
+
+    // 稳定全局编号首次分配后保留，-1 表示该分量从未编号。
     int globalDof(int localDof) const {
         return localDof >= 0 && localDof < kMaxDof
             ? globalDofs_[static_cast<size_t>(localDof)] : -1;
@@ -89,6 +99,11 @@ public:
             ? globalDof(dofIndexFromAbaqusNumber(abaqusDofNumber)) : -1;
     }
     const std::vector<int>& globalDofs() const { return globalDofs_; }
+    // 当前求解槽从 1 连续编号，-1 表示该分量不参与本轮独立推进。
+    int solveDof(int localDof) const noexcept {
+        return localDof >= 0 && localDof < kMaxDof
+            ? solveDofs_[static_cast<std::size_t>(localDof)] : -1;
+    }
     using DofMask = std::bitset<kMaxDof>;
     const DofMask& activeDofs() const { return activeDofs_; }
 
@@ -210,25 +225,32 @@ public:
 
 private:
     using Mass = std::array<double, kNDof>;
-    bool activeMechDof(int i) const noexcept { return i >= 0 && i < kNDof && activeDofs_[i]; }
+    bool activeMechDof(int i) const noexcept { return i >= 0 && i < kNDof && (activeDofs_[i] || (active_ && hanging_)); }
     friend class DofManager;
     friend class FemModle;
+    // 同一校验可用于正式质量和候选装配缓冲区。
+    void sumMass(Mass& mass, int comp, double val) const;
     friend class Part;
+    friend class AdaptiveMesh;
     void swapMass(Mass& mass) noexcept {
         mass_.swap(mass);
     }
     void sumForce(int comp) noexcept;
-    void setGlobalDof(int component, int globalDof) noexcept {
+    void setSolveDof(int component, int slot) noexcept {
         const auto index = static_cast<std::size_t>(component);
-        globalDofs_[index] = globalDof;
-        activeDofs_[index] = globalDof > 0;
+        solveDofs_[index] = slot;
+        activeDofs_[index] = slot > 0;
     }
 
     int id_ = 0;
     int externalId_ = 0;
+    Origin origin_{};       // 原始节点的来源保持全 0
+    bool hanging_ = false; // 活动共边中点，受主节点控制，不独立推进
+    bool active_ = false;   // 网格激活状态，建立自适应拓扑后按有效连接判定
 
-    // 类间联络。DofManager 写入节点分量对应的全局方程号，未映射的分量为 -1。
-    std::vector<int> globalDofs_;
+    // 类间联络。DofManager 分别登记稳定编号和当前求解槽。
+    std::vector<int> globalDofs_;         // 历史编号，休眠时保留
+    std::array<int, kMaxDof> solveDofs_; // 当前求解槽，仅激活独立分量有效
     DofMask activeDofs_;
     // 装配坐标和输入坐标各保存三个分量。
     std::array<double, kDim> xyz_{};

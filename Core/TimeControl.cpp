@@ -8,7 +8,7 @@
 namespace DGFEM {
 
 TimeControl::TimeControl(double totalTime, double dt, double outputInterval)
-    : totalTime_(totalTime), dt_(dt), outputInterval_(outputInterval) {}
+    : totalTime_(totalTime), dt_(dt), rawDt_(dt), outputInterval_(outputInterval) {}
 
 void TimeControl::beginStep(double totalTime, double stepStartTime) {
     totalTime_ = totalTime;
@@ -17,7 +17,7 @@ void TimeControl::beginStep(double totalTime, double stepStartTime) {
     time_ = 0.0;
     prevHalfTime_ = 0.0;
     halfTime_ = 0.0;
-    dt_ = 0.0;
+    setDt(0.0);
     maxDt_ = 0.0;
     prevDt_ = 0.0;
     usedDt_ = 0.0;

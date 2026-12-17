@@ -133,6 +133,8 @@ public:
     std::string outputMode() const { return outputMode_; }   // FIELD / HISTORY
     void setOutputMode(std::string mode) { outputMode_ = std::move(mode); }
 
+    bool resetBC() const noexcept { return resetBC_; }
+    void clearPriorBC() noexcept { resetBC_=true; }
     BoundaryCondition& addBoundaryCondition(std::unique_ptr<BoundaryCondition> bc) {
         BoundaryCondition& ref = *bc;
         boundaryConditions_.push_back(std::move(bc));
@@ -178,6 +180,7 @@ private:
     std::string elementOutputRegion_;
     int outputFrequency_ = 0;      // 0 = 未指定
     std::string outputMode_ = "FIELD"; // 兼容旧接口；完整模式以 outputRequests_ 为准
+    bool resetBC_=false; // 本步 *BOUNDARY, OP=NEW 替换此前全部约束
     std::vector<std::unique_ptr<BoundaryCondition>> boundaryConditions_; // Step 持有本步边界条件
     std::vector<std::unique_ptr<Load>> loads_;                            // Step 持有本步载荷
     std::vector<MassScaling*> massScalings_;                             // 本步使用的质量缩放，由 FemModle 持有

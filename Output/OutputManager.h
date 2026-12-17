@@ -40,7 +40,8 @@ public:
     bool writeInitialMesh(const FemModle& model,
                           const std::string& fileName = "mesh_initial.vtk") const;
     void enableFrames(bool enabled) { frames_ = enabled; }
-    void beginAnalysis() { nextFrame_ = 0; }
+    void beginAnalysis() { nextFrame_ = 0; beginStep(1); }
+    void beginStep(std::size_t stepNo) { stepNo_ = stepNo; stepFrame_ = 0; }
     void writeFrame(const FemModle& model, const Step& step, const TimeControl& time,
                     const std::vector<const OutputRequest*>& requests);
 
@@ -51,6 +52,8 @@ private:
     ExplicitStatus status_;           // 显式分析的终端进度
     bool frames_ = false;             // 由正常入口设置，其他调用者可显式开启
     std::size_t nextFrame_ = 0;        // 下一帧编号，从 0 开始，跨分析步连续
+    std::size_t stepNo_ = 1;           // 当前分析步编号
+    std::size_t stepFrame_ = 0;        // 下一帧在当前分析步内的编号
 };
 
 } // namespace DGFEM
