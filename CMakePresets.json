@@ -5,26 +5,26 @@
       "name": "windows-x64-debug",
       "displayName": "Windows x64 Debug",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/windows-x64-debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_STANDARD": "17",
         "CMAKE_CXX_STANDARD_REQUIRED": "ON",
         "CMAKE_MAKE_PROGRAM": "E:/VsApp/setup/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe",
-        "CMAKE_CXX_COMPILER": "E:/VsApp/setup/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+        "CMAKE_CXX_COMPILER": "E:/VsApp/setup/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe"
       }
     },
     {
       "name": "windows-x64-release",
       "displayName": "Windows x64 Release",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/windows-x64-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_STANDARD": "17",
         "CMAKE_CXX_STANDARD_REQUIRED": "ON",
         "CMAKE_MAKE_PROGRAM": "E:/VsApp/setup/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe",
-        "CMAKE_CXX_COMPILER": "E:/VsApp/setup/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+        "CMAKE_CXX_COMPILER": "E:/VsApp/setup/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe"
       }
     }
   ],
@@ -41,3 +41,4 @@
     }
   ]
 }
+
