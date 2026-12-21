@@ -379,6 +379,8 @@ const Element* AdaptiveMesh::change(FemModle& m, const Step& step, Part& part,
     }
     std::size_t count = 0; // 本次事务内实际尝试切换的父单元总数
     std::size_t blocked = 0; // 补细未通过几何或 2:1 依赖检查的次数
+    // 保留换网格前的面片、指针和接触输出，事务失败时一并还原。
+    ContactManager oldContact = std::move(m.contact_);
     try {
         std::vector<const Element*> changed;
         // 先完成标准细化和 2:1 平衡，再用实际生成的两个半边逐轮检查包围。
@@ -411,8 +413,9 @@ const Element* AdaptiveMesh::change(FemModle& m, const Step& step, Part& part,
         }
         m.buildAdaptiveDofs();
         m.updateMass(changed);
-        m.stepBCs_=m.nodeBCs(step);
-        m.bcStep_=&step;
+        // Rebind model-level boundary/load/contact views only after topology,
+        // active DOFs and mass have all been committed.
+        m.rebindMeshDependentInteractions(step);
         projectVel(m,part,before,changed,hangNodes_);
         const auto after=balance(part);
         verify(before,after);
@@ -434,6 +437,7 @@ const Element* AdaptiveMesh::change(FemModle& m, const Step& step, Part& part,
         std::cout << " hanging=" << hangNodes_.size() << " dKE=" << dKE << '\n';
         return &next;
     } catch (const std::exception& err) {
+        m.contact_ = std::move(oldContact);
         for (std::size_t i=0;i<saved.size();++i) *m.nodes_[i]=std::move(saved[i]);
         for (auto& row : shear) row.first->shearRef_=row.second;
         for (auto& pt : points) pt->element()->integrationPoint(pt->localIndex())->commitTrial(*pt);
@@ -502,6 +506,7 @@ std::array<double,3> normalAt(const Element& el, double r, double s, bool now) {
 
 double inner(const std::array<double,3>& a, const std::array<double,3>& b) {
     return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+
 }
 
 double angle(const Element& a, int i, const Element& b, int j, int half, bool now) {

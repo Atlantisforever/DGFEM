@@ -14,6 +14,22 @@
 
 namespace DGFEM {
 
+ContactFace ShellElement::contactFace(const std::string& label) const {
+    if ((label != "SPOS" && label != "SNEG") || (numNodes()!=3 && numNodes()!=4))
+        return Element::contactFace(label);
+    const Section* sec = section();
+    if (!sec || sec->usesNodalThickness() || sec->composite())
+        throw std::runtime_error("contact requires a uniform homogeneous shell section");
+    ContactFace face;
+    face.count = numNodes();
+    face.side = label=="SPOS" ? 1 : -1;
+    face.scale = sec->thickness();
+    face.reach = (.5 - face.side*sec->offset())*face.scale;
+    for (int i=0; i<face.count; ++i) face.nodes[i] = node(i);
+    return face;
+}
+
+
 double ShellElement::shellTimeInc(double dt, double* rawDt) const {
     constexpr double alpha = 0.5; // P36 试验值，设为 0 可取消补偿。放大后不保证稳定。
     if (rawDt) *rawDt = dt;

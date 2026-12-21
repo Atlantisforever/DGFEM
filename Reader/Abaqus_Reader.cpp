@@ -1350,6 +1350,16 @@ void Abaqus_Reader::handleShellSection(const KeywordRecord& rec, FemModle& model
     }
 
     auto section = std::make_unique<ShellSection>(rec.option("ELSET"), composite);
+    // 截面积分与接触几何共用同一参考面偏置，单位为壳厚。
+    if (rec.hasOption("OFFSET")) {
+        const auto value = toUpper(trim(rec.option("OFFSET")));
+        double offset = 0.;
+        if (value == "SPOS") offset = .5;
+        else if (value == "SNEG") offset = -.5;
+        else if (!parseFiniteAbaqusDouble(value, offset))
+            throw std::runtime_error("invalid *SHELL SECTION OFFSET: " + value);
+        section->setOffset(offset);
+    }
     section->setMaterialName(rec.option("MATERIAL"));
     section->setUsesNodalThickness(nodalThk);
     section->setIntegrationRule(intRule == "GAUSS"
@@ -1644,6 +1654,13 @@ void Abaqus_Reader::handleBulkViscosity(const KeywordRecord& rec, FemModle& mode
 
 void Abaqus_Reader::handleInteraction(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     auto inter = InteractionFactory::create(rec.name, rec.options, ctx.currentStepIndex, rec.rawLines);
+    if (!inter) throw std::runtime_error("unregistered interaction keyword: "+rec.name);
+    inter->setOptions(rec.options);
+    if (rec.name == "CONTACT OUTPUT" && ctx.currentOutputRequestIndex >= 0) {
+        Step& step = getOrCreateCurrentStep(model, ctx);
+        step.addOutputVariableRequest(ctx.currentOutputRequestIndex,
+            OutputVariableRequest{rec.name, rec.options, rec.rawLines});
+    }
     if (Surface* surface = dynamic_cast<Surface*>(inter.get())) {
         surface->setScope(ctx.currentInstance, ctx.currentPart ? ctx.currentPart->name() : "");
     }

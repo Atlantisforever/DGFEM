@@ -165,6 +165,7 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
     model.assembleMass();
 
     // 第 2 步。装配步初力，写入节点与首个稳定增量。
+    // 接触启用后，首次 getForce 也要用步初构形装配接触力，供初始加速度使用。
     ExplicitStatus& status = output.explicitStatus();
     const Element* critElem;
     critElem = &model.getForce(step, clock);
@@ -185,6 +186,7 @@ void ExplicitSolver::solve(FemModle& model, Step& step) {
 
         model.updataDisp(clock);
 
+        // 节点位移已更新。接触检测使用当前构形，罚接触力在 getForce 内装配后参与 calcAccel。
         critElem = &model.getForce(step, clock);
         model.calcAccel();
         model.applyAccelBC(clock);

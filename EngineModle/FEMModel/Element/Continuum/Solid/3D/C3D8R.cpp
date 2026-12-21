@@ -42,6 +42,25 @@ double dot(const std::array<double, 3>& a, const std::array<double, 3>& b) {
 
 } // namespace
 
+ContactFace C3D8R::contactFace(const std::string& label) const {
+    if (label.size()!=2 || label[0]!='S' || label[1]<'1' || label[1]>'6')
+        return Element::contactFace(label);
+    ContactFace face;
+    face.count = 4;
+    face.solid = true;
+    const auto& ids = faceNodes[label[1]-'1'];
+    for (int i=0; i<4; ++i) face.nodes[i] = node(ids[i]);
+    // 参考面面积的平方根仅用于刚度估计，实体接触面没有附加厚度。
+    std::array<double,3> a, b;
+    for (int i=0; i<3; ++i) {
+        a[i] = face.nodes[2]->coords()[i] - face.nodes[0]->coords()[i];
+        b[i] = face.nodes[3]->coords()[i] - face.nodes[1]->coords()[i];
+    }
+    const auto n = cross(a,b);
+    face.scale = std::sqrt(.5*std::sqrt(dot(n,n)));
+    return face;
+}
+
 C3D8R::C3D8R(int id, const std::vector<int>& nodeIds)
     : Solid3DElement(id, "C3D8R", nodeIds, 12, kNumGaussReduced, true) {}
 

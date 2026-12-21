@@ -25,6 +25,7 @@ public:
     ShellElement(int id, std::string type, const std::vector<int>& nodeIds,
                  int vtkType, int numGaussPoints, bool reducedIntegration = false);
 
+    ContactFace contactFace(const std::string& label) const override;
     void initializeIntegrationPoints(const Material& mat) override;
 
     // 中面面积：coords 布局 [3*a+c]，对任意平面多边形（含翘曲四边形）有效

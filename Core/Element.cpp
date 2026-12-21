@@ -75,6 +75,10 @@
 #include <string>
 
 namespace DGFEM {
+ContactFace Element::contactFace(const std::string& label) const {
+    throw std::runtime_error("unsupported contact face " + label + " on " + type());
+}
+
 
 std::optional<std::array<std::array<double, 3>, 3>> Element::globalStress(int point) const {
     (void)point;

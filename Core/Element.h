@@ -12,6 +12,16 @@
 
 namespace DGFEM {
 class Node;
+
+// 接触面只借用节点。reach 为参考面至物理表面的距离，实体面为零。
+struct ContactFace {
+    std::array<Node*,4> nodes{};
+    int count = 0;
+    int side = 1;
+    double reach = 0.;
+    double scale = 0.; // 罚刚度使用的特征长度
+    bool solid = false;
+};
 class Part;
 class FemModle;
 class AdaptiveMesh;
@@ -183,6 +193,8 @@ public:
     // 特征长度：沙漏尺寸/稳定时间步估计用（显式阶段接入）
     virtual double characteristicLength(const double* coords) const = 0;
 
+    // 按输入面标签提供接触几何，不支持的单元显式拒绝。
+    virtual ContactFace contactFace(const std::string& label) const;
     // 兼容直接装配入口。各类型的质量算法由 massTerms() 提供。
     virtual void ComputeMass() const;
     // 只计算单元贡献，顺序与当前 ElementDofLayout 一致。

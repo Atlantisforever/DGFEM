@@ -11,6 +11,7 @@
 #include "../../Core/OutputFilter.h"
 #include "../../Core/MassScaling.h"
 #include "Interaction/InteractionObject.h"
+#include "Interaction/Contact/ContactManager.h"
 #include "../../Core/MassScaling.h"
 #include "../../Core/Part.h"
 #include "../../Core/Assembly.h"
@@ -89,6 +90,7 @@ public:
     void updateMass(const std::vector<const Element*>& changed);
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
+    const ContactManager& contact() const { return contact_; }
     // 装配节点力并返回给出最小稳定增量的单元。各单元在求内力时更新积分点状态。
     const Element& getForce(const Step& step, TimeControl* clock);
     void getExtForce(const Step& step, TimeControl* clock);
@@ -317,6 +319,11 @@ private:
     const Step* loadStep_ = nullptr;
     std::vector<BoundLoad> boundLoads_;
     void bindExtLoads(const Step& step);
+    ContactManager contact_; // 当前分析步的点面接触域和节点结果
+    void bindContact(const Step& step);
+    // AMR changes active topology without changing the Step. Rebuild all bound
+    // boundary, contact and load views against the committed active mesh.
+    void rebindMeshDependentInteractions(const Step& step);
     std::vector<LoadFace> loadFaces(const std::string& target, const Step* scope) const;
     std::vector<std::unique_ptr<AbaqusDataBlock>> dataBlocks_;
     std::vector<std::unique_ptr<OutputFilter>> outputFilters_;

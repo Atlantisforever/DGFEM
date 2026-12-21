@@ -485,6 +485,12 @@ const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
 
     if (!critElem) throw std::runtime_error("no active element supplied a time increment");
 
+    // 接触和单元刚度共同限制稳定增量。保留原单元作为单元侧的控制者。
+    if (contact_.active()) {
+        const double freq2 = contact_.assemble();
+        critDt /= std::sqrt(1. + .25*freq2*critDt*critDt);
+        rawDt /= std::sqrt(1. + .25*freq2*rawDt*rawDt);
+    }
     clock->setDt(critDt, rawDt);
     return *critElem;
 }
@@ -513,6 +519,10 @@ void FemModle::getExtForce(const Step& step, TimeControl* clock) {
 
         for (Node* node : load.nodes) node->addExtForce(load.comp, magnitude);
         for (const LoadFace& target : load.faces) {
+            if (!target.elem || !target.elem->meshActive()) {
+                throw std::runtime_error(
+                    "external load binding references an inactive element; rebind after mesh change");
+            }
             try {
                 target.elem->getExtForce(*load.dist, target.face, magnitude, step.nlgeom());
             } catch (const std::exception& error) {
@@ -617,6 +627,14 @@ void FemModle::bindExtLoads(const Step& step) {
     }
     boundLoads_ = std::move(bound);
     loadStep_ = &step;
+}
+
+void FemModle::rebindMeshDependentInteractions(const Step& step) {
+    stepBCs_ = nodeBCs(step);
+    bcStep_ = &step;
+    // Resolve the original definitions against the committed active topology.
+    bindContact(step);
+    bindExtLoads(step);
 }
 
 // ---------------- 显式节点推进 ----------------
@@ -951,6 +969,7 @@ double FemModle::bcValue(const BoundaryCondition& bc, double time, const TimeCon
 }
 
 void FemModle::initModelState(const Step& step) {
+    bindContact(step);
     stepBCs_.clear();
     bcStep_ = nullptr;
     const TimeControl* clock = step.timeControl();
@@ -1586,9 +1605,9 @@ std::vector<FemModle::LoadFace> FemModle::loadFaces(const std::string& target, c
             surface = candidate;
         }
     }
-    if (!surface) throw std::runtime_error("unknown DSLOAD surface '" + target + "'");
+    if (!surface) throw std::runtime_error("unknown element surface '" + target + "'");
     if (Abaqus_Reader::toUpper(surface->type()) != "ELEMENT")
-        throw std::runtime_error("DSLOAD requires an element-based surface: '" + target + "'");
+        throw std::runtime_error("expected an element-based surface: '" + target + "'");
 
     std::vector<LoadFace> faces;
     std::map<const Element*, std::unordered_set<std::string>> seen;
@@ -1597,13 +1616,13 @@ std::vector<FemModle::LoadFace> FemModle::loadFaces(const std::string& target, c
     for (const std::string& line : surface->data()) {
         const std::vector<std::string> row = Abaqus_Reader::splitComma(line);
         if (row.size() < 2 || row[0].empty() || row[1].empty())
-            throw std::runtime_error("DSLOAD surface requires explicit element faces: '" + target + "'");
+            throw std::runtime_error("surface requires explicit element faces: '" + target + "'");
         const std::string face = Abaqus_Reader::toUpper(row[1]);
         for (const Element* elem : resolveElementTarget(row[0], faceScope, instance)) {
             if (seen[elem].insert(face).second) faces.push_back({elem, face});
         }
     }
-    if (faces.empty()) throw std::runtime_error("empty DSLOAD surface '" + target + "'");
+    if (faces.empty()) throw std::runtime_error("empty element surface '" + target + "'");
     return faces;
 }
 

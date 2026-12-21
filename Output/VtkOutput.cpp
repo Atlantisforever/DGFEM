@@ -39,6 +39,7 @@ struct Region {
 };
 
 struct FrameFields {
+    std::set<const ContactDomain*> forces, pressures;
     std::map<std::string, Region<Node>> nodes;
     Region<Element> stress;
     Region<Element> allPoints;
@@ -146,7 +147,13 @@ FrameFields frameFields(const FemModle& model, const OutputFrame& frame) {
         }
         for (const OutputVariableRequest& sub : req->variables) {
             const auto vars = variables(sub);
-            if (sub.keyword == "NODE OUTPUT") {
+            if (sub.keyword == "CONTACT OUTPUT" && model.contact().active()) {
+                const auto set = option(sub.options,"CPSET");
+                for (const auto* domain : model.contact().select(set)) {
+                    if (vars.count("CFORCE")) fields.forces.insert(domain);
+                    if (vars.count("CSTRESS")) fields.pressures.insert(domain);
+                }
+            } else if (sub.keyword == "NODE OUTPUT") {
                 if (sub.options.count("SURFACE")) continue;
                 const std::string nset = option(sub.options, "NSET");
                 for (const std::string& name : vars) {
@@ -551,9 +558,33 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
     for (const Element* e : validElems) out << e->vtkType() << "\n";
 
     if (frame) {
-        if (!validNodes.empty() && (!fields.nodes.empty() || !layers.empty())) {
+        if (!validNodes.empty() && (!fields.nodes.empty() || !layers.empty() || !fields.forces.empty() || !fields.pressures.empty())) {
             out << "POINT_DATA " << validNodes.size() << '\n';
             writePoints(out, validNodes, fields);
+            if (!fields.forces.empty() || !fields.pressures.empty()) {
+                // 应力不连续处会复制绘图点，汇总接触力时按模型节点号去重。
+                out << "SCALARS ModelNodeId int 1\nLOOKUP_TABLE default\n";
+                for (const Node* node : validNodes) out << node->getId() << '\n';
+            }
+            if (!fields.forces.empty()) {
+                out << "VECTORS CNORMF double\n";
+                for (const Node* node : validNodes) {
+                    std::array<double,3> f{};
+                    for (const auto* domain : fields.forces) {
+                        const auto value = domain->force(node);
+                        for (int j=0; j<3; ++j) f[j] += value[j];
+                    }
+                    out << f[0] << ' ' << f[1] << ' ' << f[2] << '\n';
+                }
+            }
+            if (!fields.pressures.empty()) {
+                out << "SCALARS CPRESS double 1\nLOOKUP_TABLE default\n";
+                for (const Node* node : validNodes) {
+                    double pressure = 0.;
+                    for (const auto* domain : fields.pressures) pressure += domain->pressure(node);
+                    out << pressure << '\n';
+                }
+            }
             writeContours(out, layers, contours);
         }
     }

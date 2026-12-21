@@ -21,6 +21,7 @@ public:
 
     C3D8R(int id, const std::vector<int>& nodeIds);
 
+    ContactFace contactFace(const std::string& label) const override;
     void initializeIntegrationPoints(const Material& mat) override;
     double characteristicLength(const double* coords) const override;
     std::vector<double> massTerms() const override;
