@@ -267,6 +267,12 @@ void DofManager::build(FemModle& model) {
         }
     }
 
+    // 参考点可独立于实体网格。从属平动保留定位号，不占独立求解槽。
+    for (const auto& body : model.bodies()) {
+        const int idx = model.localIdOf(body->reference().getId());
+        for (int c=0; c<Node::kNDof; ++c) nodeMasks.at(idx).set(c);
+    }
+
     // 核对求解布局与模型级视图中的激活单元一致。
     const auto active = std::count_if(model.elements().begin(), model.elements().end(),
                                      [](const Element* elem) { return elem->meshActive(); });
@@ -303,6 +309,7 @@ void DofManager::build(FemModle& model) {
             numbers[index][static_cast<std::size_t>(component)] = global;
             // 悬挂分量保留稳定号及单元定位，独立求解槽由其主节点承担。
             if (nodes[index]->hanging()) continue;
+            if (nodes[index]->rigid() && !nodes[index]->rigidRef() && component<Node::kNDof) continue;
             if (!slots.emplace(global, slot).second)
                 throw std::runtime_error("DofManager: duplicate stable DOF ID");
             nodeDofs.push_back({nodes[index], component, global});
@@ -335,6 +342,12 @@ void DofManager::build(FemModle& model) {
     dofSlots_.swap(slots);
     elementDofs_.swap(elemDofs);
     lastId_ = last;
+    for (std::size_t i=0; i<nodes.size(); ++i) {
+        if (!nodes[i]->rigid() || nodes[i]->rigidRef()) continue;
+        for (int c=0; c<Node::kNDof; ++c) {
+            if (numbers[i][c]>0) nodes[i]->globalDofs_[c] = numbers[i][c];
+        }
+    }
     for (std::size_t index = 0; index < nodeDofs_.size(); ++index) {
         const auto& dof = nodeDofs_[index];
         dof.node->globalDofs_[static_cast<std::size_t>(dof.component)] = dof.globalId;
@@ -365,6 +378,10 @@ void DofManager::summary(const FemModle& model, std::ostream& out) const {
             for (std::size_t i = 0; i < location.size(); ++i) {
                 const auto& entry = entries[i];
                 const Node* node = element->nodes()[entry.nodeIndex];
+                if (node->solveDof(entry.component)<=0) {
+                    out << " (" << entry.nodeIndex << "," << entry.component+1 << ")->dependent";
+                    continue;
+                }
                 const auto id = static_cast<std::size_t>(node->solveDof(entry.component) - 1);
                 if (accounted[id] != part) {
                     accounted[id] = part;

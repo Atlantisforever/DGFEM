@@ -4,6 +4,7 @@
 #include "../Core/Node.h"
 #include "../Core/Element.h"
 #include "../Core/Part.h"
+#include "../Core/Step.h"
 #include "../Core/Reader_KeyFile.h"
 
 #include <algorithm>
@@ -33,6 +34,7 @@ struct Region {
     std::unordered_set<const T*> items;
 
     bool contains(const T* item) const { return all || items.count(item) != 0; }
+    bool empty() const { return !all && items.empty(); }
     void add(const std::vector<const T*>& selection) {
         if (!all) items.insert(selection.begin(), selection.end());
     }
@@ -46,6 +48,8 @@ struct FrameFields {
     Region<Element> defaultPoints;
     std::map<int, Region<Element>> selectedPoints;
     Region<Element> peeq;
+    Region<Element> temp, flux, pe, yields, pener;
+    Region<Element> emsf, edt;
 };
 
 struct StressValue {
@@ -59,6 +63,11 @@ struct CellFields {
     std::vector<StressValue> stress;
     std::vector<std::vector<StressValue>> layers;
     std::vector<std::optional<double>> peeq;
+    std::vector<std::optional<double>> temp;
+    std::vector<std::optional<std::array<double,3>>> flux;
+    std::vector<std::optional<std::array<double,6>>> pe;
+    std::vector<std::optional<double>> yields, pener;
+    std::vector<std::optional<double>> emsf, edt, rawDt, usedSf, usedDt;
 };
 
 struct StressRange {
@@ -128,25 +137,69 @@ std::vector<int> sectionPoints(const OutputVariableRequest& sub) {
     return points;
 }
 
+// 刚体参考点的转动量随对应的平动量一起输出，温度统一使用 DOF 11。
+void selectNodes(FrameFields& fields, std::set<std::string> vars,
+                 const std::string& nset, const FemModle& model, const Step& step) {
+    const bool heat = step.heat().explicitTD;
+    const bool rigid = heat && !model.bodies().empty();
+    if (heat && vars.erase("NT")) vars.insert("NT11");
+    if (heat && vars.erase("RFL11")) vars.insert("RFL");
+    if (rigid) {
+        if (vars.count("U")) vars.insert("UR");
+        if (vars.count("V")) vars.insert("VR");
+        if (vars.count("A")) vars.insert("AR");
+        if (vars.count("RF")) vars.insert("RM");
+    }
+    std::vector<const Node*> nodes;
+    if (!nset.empty()) nodes = model.resolveNodeTarget(nset, &step);
+    for (const auto& name : vars) {
+        const bool trans = name == "U" || name == "V" || name == "A";
+        const bool thermal = heat && (name == "NT11" || name == "RFL" || name == "RF" ||
+                                      name == "QFRIC" || name == "QFILM" || name == "MASS");
+        const bool rot = rigid && (name == "UR" || name == "VR" || name == "AR" || name == "RM");
+        if (!trans && !thermal && !rot) continue;
+        auto& reg = fields.nodes[name];
+        if (nset.empty()) reg.all = true;
+        else reg.add(nodes);
+    }
+}
+
 FrameFields frameFields(const FemModle& model, const OutputFrame& frame) {
     FrameFields fields;
+    const bool heat = frame.step.heat().explicitTD;
     // 按命中的请求合并变量和区域。含 NSET/ELSET 时沿模型的装配命名空间解析。
     for (const OutputRequest* req : frame.requests) {
         const std::string preset = Reader_KeyFile::toUpper(option(req->options, "VARIABLE"));
         if (preset == "PRESELECT" || preset == "ALL" ||
             (preset.empty() && req->variables.empty())) {
-            fields.nodes["U"].all = true;
+            std::set<std::string> vars{"U"};
+            if (heat) vars.insert("NT11");
             fields.stress.all = true;
             fields.defaultPoints.all = true;
             fields.peeq.all = true;
             if (preset == "ALL") {
-                fields.nodes["V"].all = true;
-                fields.nodes["A"].all = true;
+                vars.insert({"V","A"});
+                if (heat) {
+                    vars.insert({"RF","RFL","MASS"});
+                    fields.emsf.all = fields.edt.all = true;
+                    fields.temp.all = fields.flux.all = true;
+                    fields.pe.all = fields.yields.all = fields.pener.all = true;
+                }
                 fields.allPoints.all = true;
             }
+            selectNodes(fields,vars,"",model,frame.step);
         }
         for (const OutputVariableRequest& sub : req->variables) {
-            const auto vars = variables(sub);
+            auto vars = variables(sub);
+            const auto mode = Reader_KeyFile::toUpper(option(sub.options, "VARIABLE"));
+            if (heat && (mode == "ALL" || mode == "PRESELECT")) {
+                if (sub.keyword == "NODE OUTPUT") {
+                    vars.insert("NT11");
+                    if (mode == "ALL") vars.insert({"RF","RFL","MASS"});
+                }
+                if (mode == "ALL" && sub.keyword == "ELEMENT OUTPUT")
+                    vars.insert({"TEMP","HFL","PE","YIELDS","PENER","EMSF","EDT"});
+            }
             if (sub.keyword == "CONTACT OUTPUT" && model.contact().active()) {
                 const auto set = option(sub.options,"CPSET");
                 for (const auto* domain : model.contact().select(set)) {
@@ -156,16 +209,27 @@ FrameFields frameFields(const FemModle& model, const OutputFrame& frame) {
             } else if (sub.keyword == "NODE OUTPUT") {
                 if (sub.options.count("SURFACE")) continue;
                 const std::string nset = option(sub.options, "NSET");
-                for (const std::string& name : vars) {
-                    if (name != "U" && name != "V" && name != "A") continue;
-                    auto& reg = fields.nodes[name];
-                    if (nset.empty()) reg.all = true;
-                    else if (!reg.all) reg.add(model.resolveNodeTarget(nset, &frame.step));
+                selectNodes(fields,vars,nset,model,frame.step);
+            } else if (sub.keyword == "ELEMENT OUTPUT") {
+                std::vector<Region<Element>*> selected;
+                if (heat) {
+                    if (vars.count("TEMP")) selected.push_back(&fields.temp);
+                    if (vars.count("HFL")) selected.push_back(&fields.flux);
+                    if (vars.count("PE")) selected.push_back(&fields.pe);
+                    if (vars.count("YIELDS")) selected.push_back(&fields.yields);
+                    if (vars.count("PENER")) selected.push_back(&fields.pener);
+                    if (vars.count("EMSF")) selected.push_back(&fields.emsf);
+                    if (vars.count("EDT")) selected.push_back(&fields.edt);
                 }
-            } else if (sub.keyword == "ELEMENT OUTPUT" && (vars.count("S") || vars.count("PEEQ"))) {
+                if (vars.count("PEEQ")) selected.push_back(&fields.peeq);
+                if (selected.empty() && !vars.count("S")) continue;
                 const std::string elset = option(sub.options, "ELSET");
                 std::vector<const Element*> elems;
                 if (!elset.empty()) elems = model.resolveElementTarget(elset, &frame.step);
+                for (auto* region : selected) {
+                    if (elset.empty()) region->all = true;
+                    else region->add(elems);
+                }
                 if (vars.count("S")) {
                     if (elset.empty()) fields.stress.all = true;
                     else fields.stress.add(elems);
@@ -185,42 +249,188 @@ FrameFields frameFields(const FemModle& model, const OutputFrame& frame) {
                         }
                     }
                 }
-                if (vars.count("PEEQ")) {
-                    if (elset.empty()) fields.peeq.all = true;
-                    else fields.peeq.add(elems);
-                }
             }
         }
     }
     return fields;
 }
 
-void writeTime(std::ostream& out, const OutputFrame& frame) {
-    out << "FIELD FieldData 6\n"
+void writeTime(std::ostream& out, const FemModle& model, const OutputFrame& frame, const FrameFields& fields) {
+    auto domains = fields.forces;
+    domains.insert(fields.pressures.begin(),fields.pressures.end());
+    const bool thermal = frame.step.heat().explicitTD;
+    const int count = (domains.empty() ? 6 : (thermal ? 9 : 7)) + (thermal ? 11 : 0);
+    out << "FIELD FieldData " << count << "\n"
         << "TimeValue 1 1 double\n" << frame.time.analysisTime() << '\n'
         << "StepTime 1 1 double\n" << frame.time.currentTime() << '\n'
         << "Increment 1 1 int\n" << frame.time.stepCount() << '\n'
         << "Frame 1 1 unsigned_long\n" << frame.index << '\n'
         << "Step 1 1 unsigned_long\n" << frame.stepNo << '\n'
         << "StepFrame 1 1 unsigned_long\n" << frame.stepFrame << '\n';
+    if (thermal) {
+        const auto& ms = model.scaling();
+        const auto& dp = ms.momentum();
+        out << "DMASS 1 1 double\n" << ms.massChange() << '\n'
+            << "MASS_ADDED 1 1 double\n" << ms.addedMass() << '\n'
+            << "MS_WORK 1 1 double\n" << ms.massWork() << '\n'
+            << "MS_KE0 1 1 double\n" << ms.initialKE() << '\n'
+            << "MS_IMPULSE 3 1 double\n" << dp[0] << ' ' << dp[1] << ' ' << dp[2] << '\n'
+            << "MS_UPDATES 1 1 int\n" << ms.updates() << '\n'
+            << "ALLKE 1 1 double\n" << model.kineticEnergy() << '\n'
+            << "DT 1 1 double\n" << frame.time.usedDt() << '\n'
+            << "DT_MECH 1 1 double\n" << ms.mechDt() << '\n'
+            << "DT_CONTACT 1 1 double\n" << ms.contactDt() << '\n'
+            << "DT_THERMAL 1 1 double\n" << (std::isfinite(ms.heatDt()) ? ms.heatDt() : 0.) << '\n';
+    }
+    if (!domains.empty()) {
+        double loss = 0., heat = 0., adjust = 0.;
+        for (const auto* domain : domains) {
+            loss += domain->work();
+            heat += domain->heatWork();
+            adjust += domain->heatAdjust();
+        }
+        out << "CFRICWORK 1 1 double\n" << loss << '\n';
+        if (thermal) out << "CFRICHEAT 1 1 double\n" << heat << '\n';
+        if (thermal) out << "CFRICADJ 1 1 double\n" << adjust << '\n';
+    }
 }
 
-void writePoints(std::ostream& out, const std::vector<const Node*>& nodes,
+void writeShear(std::ostream& out, const std::vector<const Node*>& nodes,
+                const std::set<const ContactDomain*>& domains, bool stress,
+                const std::string& suffix = {}) {
+    // VALID 表示节点属于所选接触面，尚未闭合时也有有效的零压力。
+    out << "SCALARS " << (stress ? "CSTRESS_VALID" : "CFORCE_VALID")
+        << suffix << " int 1\nLOOKUP_TABLE default\n";
+    for (const Node* node : nodes) {
+        bool valid = false;
+        for (const auto* domain : domains) {
+            if (!domain->contains(node)) continue;
+            valid = true;
+            break;
+        }
+        out << valid << '\n';
+    }
+    out << "VECTORS " << (stress ? "CSHEAR" : "CSHEARF") << suffix << " double\n";
+    // 同一接触对的正反向搜索共用合力投影面积。不同接触对须先各自换算应力。
+    std::map<std::size_t,std::vector<const ContactDomain*>> pairs;
+    for (const auto* domain : domains) pairs[domain->pairNo()].push_back(domain);
+    for (const Node* node : nodes) {
+        std::array<double,3> sum{};
+        for (const auto& item : pairs) {
+            const auto& pair = item.second;
+            const bool project = stress && pair.front()->projected();
+            std::array<double,3> shear{};
+            for (const auto* domain : pair) {
+                const auto value = domain->shear(node,stress && !project);
+                for (int j=0; j<3; ++j) shear[j] += value[j];
+            }
+            const double area = project ? pair.front()->shearArea(node,shear) : 1.;
+            if (area>0.)
+                for (int j=0; j<3; ++j) sum[j] += shear[j]/area;
+        }
+        out << sum[0] << ' ' << sum[1] << ' ' << sum[2] << '\n';
+    }
+}
+
+double pairPressure(const std::set<const ContactDomain*>& pair, const Node* node) {
+    const auto* first = *pair.begin();
+    if (!first->projected()) {
+        double sum = 0.;
+        for (const auto* domain : pair) sum += domain->pressure(node);
+        return sum;
+    }
+    std::array<double,3> force{};
+    for (const auto* domain : pair) {
+        const auto f = domain->force(node);
+        for (int j=0; j<3; ++j) force[j] += f[j];
+    }
+    return first->pressure(node,force);
+}
+
+// 多接触对保留合成场。另按输入中接触对的数据行序号输出，避免共享节点上的峰值互相抵消。
+void writePressure(std::ostream& out, const std::vector<const Node*>& nodes,
+                   const std::set<const ContactDomain*>& domains) {
+    std::map<std::size_t,std::set<const ContactDomain*>> pairs;
+    for (const auto* domain : domains) pairs[domain->pairNo()].insert(domain);
+    std::vector<double> sum(nodes.size(),0.);
+    for (const auto& [id,pair] : pairs) {
+        const std::string suffix = "_PAIR_"+std::to_string(id);
+        if (pairs.size()>1) out << "SCALARS CPRESS" << suffix << " double 1\nLOOKUP_TABLE default\n";
+        for (std::size_t i=0; i<sum.size(); ++i) {
+            const double p = pairPressure(pair,nodes[i]);
+            sum[i] += p;
+            if (pairs.size()>1) out << p << '\n';
+        }
+        if (pairs.size()>1) writeShear(out,nodes,pair,true,suffix);
+    }
+    out << "SCALARS CPRESS double 1\nLOOKUP_TABLE default\n";
+    for (double p : sum) out << p << '\n';
+    writeShear(out,nodes,domains,true);
+}
+
+double reaction(const FemModle& model, const Node& node, int comp) {
+    // 参考点采用刚体方程已求出的场输出反力，不能再叠加从属节点的惯性力。
+    if (node.rigidRef()) return node.rigid()->fieldRF()[comp];
+    const int eq = node.solveDof(comp);
+    if (eq <= 0 || !model.nodeBC(eq-1)) return 0.;
+    return node.dofMass(comp)*node.dofAccel(comp) - node.dofForce(comp);
+}
+
+void writePoints(std::ostream& out, const FemModle& model, const std::vector<const Node*>& nodes,
                  const FrameFields& fields) {
+    std::unordered_map<int,const HeatSlot*> slots;
+    if (fields.nodes.count("RFL") || fields.nodes.count("QFRIC") || fields.nodes.count("QFILM")) {
+        slots.reserve(model.heatSlots().size());
+        for (const auto& slot : model.heatSlots()) slots.emplace(slot.nodeId,&slot);
+    }
     for (const auto& item : fields.nodes) {
         const auto& name = item.first;
         const auto& reg = item.second;
+        const bool scalar = name == "NT11" || name == "RFL" || name=="QFRIC" || name=="QFILM" || name=="MASS";
+        const bool rot = name == "UR" || name == "VR" || name == "AR" || name == "RM";
+        const bool force = name == "RF" || name == "RM";
+        const int first = rot ? Node::kNDofTrans : 0;
         double (Node::*value)(int) const = &Node::dof;
-        if (name == "V") value = &Node::dofVel;
-        else if (name == "A") value = &Node::dofAccel;
-        out << "VECTORS " << name << " double\n";
+        if (name == "V" || name == "VR") value = &Node::dofVel;
+        else if (name == "A" || name == "AR") value = &Node::dofAccel;
+        if (scalar) out << "SCALARS " << name << " double 1\nLOOKUP_TABLE default\n";
+        else out << "VECTORS " << name << " double\n";
+        std::vector<bool> valid;
+        valid.reserve(nodes.size());
+        bool mask = !reg.all;
         for (const Node* node : nodes) {
-            if (!reg.contains(node)) out << "0 0 0\n";
-            else out << (node->*value)(0) << ' ' << (node->*value)(1) << ' ' << (node->*value)(2) << '\n';
+            // 从属节点有运动和独立的温度，机械反力与转动归参考点。
+            bool ok = reg.contains(node);
+            if (scalar) ok = ok && node->solveDof(Node::kDofTemperature)>0;
+            const HeatSlot* slot = nullptr;
+            if (name=="MASS") ok = ok && !node->rigid() && node->dofMass(0)>0.;
+            if (ok && scalar && name!="NT11" && name!="MASS") {
+                slot = slots.at(node->getId());
+                if (name=="QFILM") ok = slot->onFilm;
+                if (name=="QFRIC") ok = slot->onFric;
+            }
+            if (rot || (force && node->rigid())) ok = ok && node->rigidRef();
+            valid.push_back(ok);
+            mask = mask || !ok;
+            if (!ok) out << (scalar ? "0\n" : "0 0 0\n");
+            else if (scalar) {
+                double val = node->temp();
+                if (name=="MASS") val = node->dofMass(0);
+                if (name=="RFL") val = slot->reaction;
+                if (name=="QFRIC") val = slot->fricRate;
+                if (name=="QFILM") val = slot->film;
+                out << val << '\n';
+            }
+            else {
+                for (int k=first; k<first+3; ++k) {
+                    const double val = force ? reaction(model,*node,k) : (node->*value)(k);
+                    out << val << (k == first+2 ? '\n' : ' ');
+                }
+            }
         }
-        if (!reg.all) {
+        if (mask) {
             out << "SCALARS " << name << "_VALID int 1\nLOOKUP_TABLE default\n";
-            for (const Node* node : nodes) out << reg.contains(node) << '\n';
+            for (bool ok : valid) out << ok << '\n';
         }
     }
 }
@@ -256,10 +466,72 @@ bool hasCentroidStress(const Element& elem) {
     return type == "S4R" || type == "S4" || type == "S3" || type == "S3R";
 }
 
-CellFields collectCells(const std::vector<const Element*>& elems, const FrameFields& fields) {
+// 当前热力实体每单元一个材料点，通过虚函数查询。缺少该物理量时不写伪零值。
+template<class T>
+void collectPoint(const std::vector<const Element*>& elems, const Region<Element>& region,
+                  std::optional<T> (MaterialPointState::*read)() const,
+                  std::vector<std::optional<T>>& values) {
+    if (region.empty()) return;
+    for (std::size_t i=0; i<elems.size(); ++i) {
+        const Element* elem = elems[i];
+        if (!region.contains(elem) || elem->rigid() || !elem->hasHeat()) continue;
+        if (elem->numIntegrationPoints()!=1)
+            throw std::runtime_error("thermal plastic field requires a single material point");
+        const auto val = (elem->integrationPoint(0)->*read)();
+        if (!val) continue;
+        if (values.empty()) values.resize(elems.size());
+        values[i] = val;
+    }
+}
+
+CellFields collectCells(const std::vector<const Element*>& elems, const FrameFields& fields,
+                        const MassScaleManager& ms) {
     CellFields data;
-    const bool needPeeq = fields.peeq.all || !fields.peeq.items.empty();
-    if (!fields.stress.all && fields.stress.items.empty() && !needPeeq) return data;
+    if (!fields.emsf.empty()) {
+        data.emsf.resize(elems.size());
+        data.usedSf.resize(elems.size());
+    }
+    if (!fields.edt.empty()) {
+        data.edt.resize(elems.size());
+        data.usedDt.resize(elems.size());
+        data.rawDt.resize(elems.size());
+    }
+    if (!data.emsf.empty() || !data.edt.empty()) {
+        for (std::size_t i=0; i<elems.size(); ++i) {
+            const auto* el = elems[i];
+            if (el->rigid() || !el->hasHeat()) continue;
+            if (fields.emsf.contains(el)) {
+                data.emsf[i] = el->massScale();
+                data.usedSf[i] = ms.usedScale(*el);
+            }
+            if (fields.edt.contains(el)) {
+                data.edt[i] = el->coupledDt();
+                data.usedDt[i] = ms.usedDt(*el);
+                data.rawDt[i] = el->elementDt()/std::sqrt(el->massScale());
+            }
+        }
+    }
+    collectPoint(elems,fields.pe,&MaterialPointState::plasticStrain,data.pe);
+    collectPoint(elems,fields.yields,&MaterialPointState::yieldStress,data.yields);
+    collectPoint(elems,fields.pener,&MaterialPointState::plasticEnergy,data.pener);
+    const bool temp = !fields.temp.empty();
+    const bool flux = !fields.flux.empty();
+    if (temp) data.temp.resize(elems.size());
+    if (flux) data.flux.resize(elems.size());
+    // 热传导对刚体依然有效。只读取当前构形下的单元热量，不重新装配或推进历史。
+    if (temp || flux) {
+        for (std::size_t i=0; i<elems.size(); ++i) {
+            const Element* elem = elems[i];
+            const bool getT = fields.temp.contains(elem);
+            const bool getQ = fields.flux.contains(elem);
+            if ((!getT && !getQ) || !elem->hasHeat()) continue;
+            const auto terms = elem->heatTerms();
+            if (getT) data.temp[i] = terms.temp;
+            if (getQ) data.flux[i] = terms.flux;
+        }
+    }
+    const bool needPeeq = !fields.peeq.empty();
+    if (fields.stress.empty() && !needPeeq) return data;
     auto& primary = data.stress;
     auto& layers = data.layers;
     auto& peeq = data.peeq;
@@ -269,6 +541,7 @@ CellFields collectCells(const std::vector<const Element*>& elems, const FrameFie
     bool hasPeeq = false;
     for (std::size_t i = 0; i < elems.size(); ++i) {
         const Element* elem = elems[i];
+        if (elem->rigid()) continue;
         if (needPeeq) {
             if (fields.peeq.contains(elem)) {
                 for (const MaterialPointState* point : elem->integrationPoints()) {
@@ -321,9 +594,26 @@ CellFields collectCells(const std::vector<const Element*>& elems, const FrameFie
     return data;
 }
 
+template<class T>
+void writeValid(std::ostream& out, const char* name, const std::vector<std::optional<T>>& values) {
+    if (std::find(values.begin(),values.end(),std::nullopt) == values.end()) return;
+    out << "SCALARS " << name << "_VALID int 1\nLOOKUP_TABLE default\n";
+    for (const auto& val : values) out << val.has_value() << '\n';
+}
+
+void writeScalar(std::ostream& out, const char* name, const std::vector<std::optional<double>>& values) {
+    if (values.empty()) return;
+    out << "SCALARS " << name << " double 1\nLOOKUP_TABLE default\n";
+    for (const auto& val : values) out << val.value_or(0.) << '\n';
+    writeValid(out,name,values);
+}
+
 void writeCells(std::ostream& out, const std::vector<const Element*>& elems,
                 const CellFields& data, bool adaptive) {
-    if (elems.empty() || (!adaptive && data.stress.empty() && data.peeq.empty())) return;
+    if (elems.empty() || (!adaptive && data.stress.empty() && data.peeq.empty() &&
+                          data.temp.empty() && data.flux.empty() && data.pe.empty() &&
+                          data.yields.empty() && data.pener.empty() &&
+                          data.emsf.empty() && data.edt.empty())) return;
     out << "CELL_DATA " << elems.size() << '\n';
     // 与 CELLS 共用活动单元顺序，节点平滑不改变层级。
     if (adaptive) {
@@ -347,17 +637,37 @@ void writeCells(std::ostream& out, const std::vector<const Element*>& elems,
     if (!data.stress.empty()) writeStress(out, "", data.stress);
     for (std::size_t i = 0; i < data.layers.size(); ++i)
         if (!data.layers[i].empty()) writeStress(out, "_SP" + std::to_string(i + 1), data.layers[i]);
-    if (!data.peeq.empty()) {
-        out << "SCALARS PEEQ double 1\nLOOKUP_TABLE default\n";
-        bool missPeeq = false;
-        for (const auto& val : data.peeq) {
-            out << val.value_or(0.0) << '\n';
-            missPeeq = missPeeq || !val.has_value();
+    writeScalar(out,"PEEQ",data.peeq);
+    writeScalar(out,"EMSF",data.emsf);
+    writeScalar(out,"EDT",data.edt);
+    writeScalar(out,"EDT_RAW",data.rawDt);
+    writeScalar(out,"EMSF_INC",data.usedSf);
+    writeScalar(out,"EDT_INC",data.usedDt);
+    writeScalar(out,"TEMP",data.temp);
+    writeScalar(out,"YIELDS",data.yields);
+    writeScalar(out,"PENER",data.pener);
+    if (!data.pe.empty()) {
+        // VTK TENSORS 使用张量剪应变，材料点历史采用工程剪应变。
+        out << "TENSORS PE double\n";
+        for (const auto& val : data.pe) {
+            if (!val) {
+                out << "0 0 0\n0 0 0\n0 0 0\n";
+                continue;
+            }
+            const auto& p = *val;
+            out << p[0] << ' ' << .5*p[3] << ' ' << .5*p[4] << '\n'
+                << .5*p[3] << ' ' << p[1] << ' ' << .5*p[5] << '\n'
+                << .5*p[4] << ' ' << .5*p[5] << ' ' << p[2] << '\n';
         }
-        if (missPeeq) {
-            out << "SCALARS PEEQ_VALID int 1\nLOOKUP_TABLE default\n";
-            for (const auto& val : data.peeq) out << val.has_value() << '\n';
+        writeValid(out,"PE",data.pe);
+    }
+    if (!data.flux.empty()) {
+        out << "VECTORS HFL double\n";
+        for (const auto& val : data.flux) {
+            if (!val) out << "0 0 0\n";
+            else out << (*val)[0] << ' ' << (*val)[1] << ' ' << (*val)[2] << '\n';
         }
+        writeValid(out,"HFL",data.flux);
     }
 }
 
@@ -512,7 +822,7 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
         if (valid) validElems.push_back(element);
     }
 
-    const auto data = frame ? collectCells(validElems, fields) : CellFields{};
+    const auto data = frame ? collectCells(validElems, fields, model.scaling()) : CellFields{};
     std::vector<ContourLayer> layers;
     addContourLayer(layers, "", data.stress, validElems);
     for (std::size_t i = 0; i < data.layers.size(); ++i)
@@ -526,7 +836,7 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
     out << "DGFEM output - " << model.name() << "\n";
     out << "ASCII\n";
     out << "DATASET UNSTRUCTURED_GRID\n";
-    if (frame) writeTime(out, *frame);
+    if (frame) writeTime(out, model, *frame, fields);
 
     // 初始网格写参考坐标，计算帧写当前坐标。
     out << "POINTS " << validNodes.size() << " double\n";
@@ -560,11 +870,19 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
     if (frame) {
         if (!validNodes.empty() && (!fields.nodes.empty() || !layers.empty() || !fields.forces.empty() || !fields.pressures.empty())) {
             out << "POINT_DATA " << validNodes.size() << '\n';
-            writePoints(out, validNodes, fields);
-            if (!fields.forces.empty() || !fields.pressures.empty()) {
+            writePoints(out, model, validNodes, fields);
+            if (frame->step.heat().explicitTD || !fields.forces.empty() || !fields.pressures.empty()) {
                 // 应力不连续处会复制绘图点，汇总接触力时按模型节点号去重。
                 out << "SCALARS ModelNodeId int 1\nLOOKUP_TABLE default\n";
                 for (const Node* node : validNodes) out << node->getId() << '\n';
+            }
+            if (frame->step.heat().explicitTD) {
+                out << "SCALARS ExternalNodeId int 1\nLOOKUP_TABLE default\n";
+                for (const Node* node : validNodes) out << node->externalId() << '\n';
+                if (!model.bodies().empty()) {
+                    out << "SCALARS RigidReference int 1\nLOOKUP_TABLE default\n";
+                    for (const Node* node : validNodes) out << node->rigidRef() << '\n';
+                }
             }
             if (!fields.forces.empty()) {
                 out << "VECTORS CNORMF double\n";
@@ -576,15 +894,9 @@ bool writeGrid(const std::filesystem::path& path, const FemModle& model, const O
                     }
                     out << f[0] << ' ' << f[1] << ' ' << f[2] << '\n';
                 }
+                writeShear(out,validNodes,fields.forces,false);
             }
-            if (!fields.pressures.empty()) {
-                out << "SCALARS CPRESS double 1\nLOOKUP_TABLE default\n";
-                for (const Node* node : validNodes) {
-                    double pressure = 0.;
-                    for (const auto* domain : fields.pressures) pressure += domain->pressure(node);
-                    out << pressure << '\n';
-                }
-            }
+            if (!fields.pressures.empty()) writePressure(out,validNodes,fields.pressures);
             writeContours(out, layers, contours);
         }
     }

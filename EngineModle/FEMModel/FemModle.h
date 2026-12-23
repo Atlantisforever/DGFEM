@@ -9,8 +9,9 @@
 #include "../../Core/Section.h"
 #include "../../Core/AbaqusDataBlock.h"
 #include "../../Core/OutputFilter.h"
-#include "../../Core/MassScaling.h"
+#include "../../Core/MassScaleManager.h"
 #include "Interaction/InteractionObject.h"
+#include "Interaction/Binding/RigidBody.h"
 #include "Interaction/Contact/ContactManager.h"
 #include "../../Core/MassScaling.h"
 #include "../../Core/Part.h"
@@ -33,6 +34,7 @@
 #include <vector>
 
 namespace DGFEM {
+class Reader;
 
 class AdaptiveMesh;
 
@@ -68,6 +70,7 @@ public:
 
     // ---------------- 流程 ----------------
     bool loadFromInp(const std::string& path);
+    bool loadModel(const std::string& path, Reader& reader);
     // 最近一次成功读入的关键字文件绝对路径，程序生成的模型可为空。
     const std::filesystem::path& inputFilePath() const noexcept { return inputFilePath_; }
     void buildDemoPlate(int nx, int ny, double lx, double ly);
@@ -84,15 +87,21 @@ public:
     const DofManager& buildDofManager();
     // 自适应提交后刷新活动布局，保留历史全局自由度编号。
     const DofManager& buildAdaptiveDofs();
-    void assembleMass();
+    void assembleMass(bool initRigid = true);
+    MassScaleManager& scaling() { return scale_; }
+    const MassScaleManager& scaling() const { return scale_; }
     // 本轮所有变更单元均须传入，包括休眠单元。调用前刷新自由度布局。
     // 无法限定影响范围时使用 assembleMass()。
     void updateMass(const std::vector<const Element*>& changed);
     // 基于已提交状态，应用当前分析步的初始边界条件。
     void initModelState(const Step& step);
     const ContactManager& contact() const { return contact_; }
+    void syncContactMass(const std::vector<double>& mass) { contact_.syncMass(*this,mass); }
+    void acceptContact() { contact_.accept(); }
     // 装配节点力并返回给出最小稳定增量的单元。各单元在求内力时更新积分点状态。
     const Element& getForce(const Step& step, TimeControl* clock);
+    const Element* assembleForces(const Step& step, TimeControl* clock);
+    const std::vector<std::unique_ptr<RigidBody>>& bodies() const { return bodies_; }
     void getExtForce(const Step& step, TimeControl* clock);
     void calcAccel();
     // 由首个半步的给定运动反算受约束自由度的步初加速度。
@@ -111,6 +120,8 @@ public:
     void calcTrialAccel(std::vector<double>& accel) const;
     // 下标从 0 开始，与求解器的全局自由度向量一致。
     const BoundaryCondition* nodeBC(std::size_t index) const noexcept;
+    // 按当前网格预览指定步的机械约束，不修改节点状态或推进时间。
+    std::vector<const BoundaryCondition*> nodeBCs(const Step& step) const;
     double bcValue(const BoundaryCondition& bc, double time, const TimeControl& clock);
     const std::optional<ModelEnergy>& energy() const noexcept { return stepEnergy_.current; }
     ModelEnergy calcEnergy(const std::vector<double>& vel, double extWork,
@@ -249,13 +260,28 @@ public:
      * 若集合或截面所需的数据校验失败，可能抛出 std::runtime_error。
      */
     void finalizeElements();
+    bool hasHeatStep() const;
+    double absZero() const { return absZero_; }
+    void advanceHeat(const Step& step, const std::vector<double>& start,
+                     const std::vector<double>& input, const std::vector<double>& work,
+                     double& residual, bool accept);
+    // 单次静态装配使用当前构形。显式推进时由求解器传入本步的体热源历史。
+    double assembleHeat(const Step* step = nullptr,
+                        std::array<std::vector<double>,2>* bfHist = nullptr);
+    void prepareInput(); // 仅装配初始自由度和温度，不推进时间
+    const std::vector<HeatSlot>& heatSlots() const { return heatSlots_; }
     void summary(std::ostream& os) const;
 
 private:
     void checkMass() const;
+    void bindRigid();
+    std::vector<std::unique_ptr<RigidBody>> bodies_; // 全模型刚体，跨分析步复用
     void addMass(const Element& elem, std::vector<Node::Mass>& mass,
                  const std::unordered_map<int, std::size_t>* slots = nullptr) const;
     friend class Abaqus_Reader;
+    std::vector<std::pair<std::string,double>> initTemp_; // 初温目标及其给定值
+    double absZero_ = 0.; // 当前单位制的绝对零度
+    std::vector<HeatSlot> heatSlots_;
     friend class AdaptiveMesh;
     friend class Part;
     void registerElement(Element& elem, const Part& part, std::size_t localIndex);
@@ -307,6 +333,18 @@ private:
         const Element* elem;
         std::string face;
     };
+    // 每步绑定一次，保留定义步以确定局部集合和步时间幅值的作用域。
+    struct BoundFilm {
+        const FilmBC* data;
+        const Step* scope;
+        const Amplitude* sinkAmp;
+        const Amplitude* filmAmp;
+        std::vector<LoadFace> faces;
+    };
+    std::vector<BoundFilm> films_;
+    void bindFilms(const Step& step);
+    void applyFilms(const Step& step, std::vector<HeatSlot>& slots,
+                    const std::vector<std::size_t>& index, std::vector<double>& maxFilm) const;
     struct BoundLoad {
         double magnitude = 0.0;
         const Amplitude* amp = nullptr;
@@ -319,7 +357,7 @@ private:
     const Step* loadStep_ = nullptr;
     std::vector<BoundLoad> boundLoads_;
     void bindExtLoads(const Step& step);
-    ContactManager contact_; // 当前分析步的点面接触域和节点结果
+    ContactManager contact_; // 当前步各接触对的离散算法、黏滑历史和节点结果
     void bindContact(const Step& step);
     // AMR changes active topology without changing the Step. Rebuild all bound
     // boundary, contact and load views against the committed active mesh.
@@ -328,6 +366,7 @@ private:
     std::vector<std::unique_ptr<AbaqusDataBlock>> dataBlocks_;
     std::vector<std::unique_ptr<OutputFilter>> outputFilters_;
     std::vector<std::unique_ptr<MassScaling>> massScalings_;
+    MassScaleManager scale_; // 分析步之间保留机械质量倍率与附加动能
     std::vector<std::unique_ptr<InteractionObject>> interactions_;
 
     // ---- Step 与分析时间 ----
@@ -350,7 +389,12 @@ private:
         double damp;
     };
     std::vector<DofStart> dofStart_;
-    std::vector<const BoundaryCondition*> nodeBCs(const Step& step) const;
+    // 沿用上一分析步的 STEP TIME 幅值时，取定义步结束时的值。
+    std::unordered_map<const BoundaryCondition*,double> heldTime_;
+    // 参考点和显式热力节点按幅值增量施加位移，换步时保留实际构形。
+    bool useDrive(const Node& node) const;
+    std::optional<double> driveRate(const BoundaryCondition& bc, double start, double end,
+                                    const TimeControl& clock);
     double halfBCVel(const BoundaryCondition& bc, double disp, double midTime,
                      double endTime, double dt, const TimeControl& clock);
     // 根据已施加的运动边界条件求该自由度的步末整点速度。

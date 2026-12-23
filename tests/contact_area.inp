@@ -1,0 +1,104 @@
+*Heading
+Two independent inclined patches. Left = area penalty, right = lumped penalty mortar.
+** SI. Both 20 x 20 mm tools start with gap 0..20 um. Final gap = .001 * local X.
+*Physical Constants, absolute zero=-273.15
+*Node, nset=BASE
+1, -.07, -.03, -.01
+2, -.01, -.03, -.01
+3, -.01,  .03, -.01
+4, -.07,  .03, -.01
+5, -.07, -.03, 0.
+6, -.01, -.03, 0.
+7, -.01,  .03, 0.
+8, -.07,  .03, 0.
+101, .01, -.03, -.01
+102, .07, -.03, -.01
+103, .07,  .03, -.01
+104, .01,  .03, -.01
+105, .01, -.03, 0.
+106, .07, -.03, 0.
+107, .07,  .03, 0.
+108, .01,  .03, 0.
+*Node, nset=TOOLS
+11, -.05, -.01, 0.
+12, -.03, -.01, .00002
+13, -.03,  .01, .00002
+14, -.05,  .01, 0.
+15, -.05, -.01, .01
+16, -.03, -.01, .01002
+17, -.03,  .01, .01002
+18, -.05,  .01, .01
+111, .03, -.01, 0.
+112, .05, -.01, .00002
+113, .05,  .01, .00002
+114, .03,  .01, 0.
+115, .03, -.01, .01
+116, .05, -.01, .01002
+117, .05,  .01, .01002
+118, .03,  .01, .01
+*Node, nset=RP
+90, -.04, 0., 0.
+190, .04, 0., 0.
+*Element, type=C3D8RT, elset=BASE_A
+1,1,2,3,4,5,6,7,8
+*Element, type=C3D8RT, elset=BASE_B
+101,101,102,103,104,105,106,107,108
+*Element, type=C3D8RT, elset=TOOL_A
+2,11,12,13,14,15,16,17,18
+*Element, type=C3D8RT, elset=TOOL_B
+102,111,112,113,114,115,116,117,118
+*Solid Section, elset=BASE_A, material=METAL
+,
+*Solid Section, elset=BASE_B, material=METAL
+,
+*Solid Section, elset=TOOL_A, material=METAL
+,
+*Solid Section, elset=TOOL_B, material=METAL
+,
+*Surface, type=ELEMENT, name=TIP_A
+TOOL_A,S1
+*Surface, type=ELEMENT, name=TIP_B
+TOOL_B,S1
+*Surface, type=ELEMENT, name=WORK_A
+BASE_A,S2
+*Surface, type=ELEMENT, name=WORK_B
+BASE_B,S2
+*Rigid Body, ref node=90, elset=TOOL_A
+*Rigid Body, ref node=190, elset=TOOL_B
+*Material, name=METAL
+*Density
+7800.
+*Elastic
+2.e11,0.3
+*Conductivity
+40.
+*Specific Heat
+460.
+*Surface Interaction, name=LINEAR
+*Surface Behavior, pressure-overclosure=LINEAR
+1.e12,
+*Contact Damping, definition=CRITICAL DAMPING FRACTION
+0.,
+*Initial Conditions, type=TEMPERATURE
+BASE,25.
+TOOLS,25.
+*Boundary
+BASE,1,3
+*Step, name=PRESS, nlgeom=YES
+*Dynamic Temperature-Displacement, Explicit, Direct User Control
+1.e-7,1.e-5
+*Boundary, type=VELOCITY
+RP,1,2,0.
+RP,3,3,-1.
+RP,4,6,0.
+** DGFEM explicit pair types. In both tests the plate is the secondary surface.
+*Contact Pair, type=SURFACE TO SURFACE, interaction=LINEAR, mechanical constraint=PENALTY, cpset=AREA, weight=0
+WORK_A,TIP_A
+*Contact Pair, type=MORTAR, interaction=LINEAR, mechanical constraint=PENALTY, cpset=MORTAR, weight=0
+WORK_B,TIP_B
+*Output, field, number interval=20
+*Node Output
+U,RF,NT
+*Contact Output
+CFORCE,CSTRESS
+*End Step

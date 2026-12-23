@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P46 J · 搅拌摩擦焊双求解器校核</title>
+<style>
+*{box-sizing:border-box}body{background:#f0f4f5;color:#193345;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1310px;padding:20px;margin:auto}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(22px,3vw,31px);letter-spacing:1px}h2{font-size:19px}h3{font-size:15px}header{background:#102f40;color:white;border-radius:14px;padding:24px 26px;display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+.tag{letter-spacing:2px;color:#8edacf;font:600 13px monospace}header p{color:#c2d5df;margin:0}
+section{background:white;border:1px solid #dce5e8;border-radius:12px;margin-top:14px;padding:20px}small,aside{color:#577181;font-size:13px}
+.flex,.bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.bar{position:sticky;top:0;z-index:2;padding:12px 18px;box-shadow:0 3px 10px #1836490a}.bar input{flex:1;min-width:160px;accent-color:#067976}
+button,select{border:1px solid #bdd0d8;background:#f4f9fa;color:#153b49;border-radius:6px;cursor:pointer;padding:7px 11px;font:inherit}button:hover,button#play{background:#006f70;color:white}button:focus-visible,input:focus-visible{outline:2px solid #dc6618}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}.plot{display:block;width:100%;border-radius:5px}.split{justify-content:space-between}#summary{background:#204859;border-radius:8px;padding:10px 16px;color:#e4f8f9}strong{font-size:20px}
+#curve{width:100%;height:256px;cursor:crosshair}#tip{min-height:28px}
+.legend{height:9px;border-radius:4px;margin:10px 0 2px}table{width:100%;white-space:nowrap;border-collapse:collapse;text-align:right;font-size:13px}th,td{padding:7px 10px;border-bottom:1px solid #e1e8ed}th{background:#e8f0f3;position:sticky;top:0;font-weight:600;z-index:1}td:first-child,th:first-child{text-align:left}
+.scroll{overflow:auto;max-height:460px}tbody#metrics tr{cursor:pointer}#metrics tr:hover,#metrics tr.on{background:#e1f4f3}.yes,.a,a{color:#007571}.no,.d{color:#bd4912}.a,.d{font-weight:650}footer{padding:16px 0}a{margin-right:18px}aside{margin-top:10px}
+@media(max-width:760px){main{padding:8px}section{padding:12px}.grid{grid-template-columns:1fr;gap:12px}.bar{gap:6px}.bar input{order:4;width:100%;flex:auto}#tip{font-size:13px}select{max-width:100%}}
+</style>
+<main>
+<header><div><div class="tag">P46 &nbsp; / &nbsp; J &nbsp; · &nbsp; FSW &nbsp; / &nbsp; 3D</div>
+<h1>搅拌摩擦焊 · 热力耦合校核</h1><p>下压与停留 0–1 s　沿 −Z 进给 1–8 s　·　<span id="mesh"></span></p></div>
+<div id="summary">正在读取校核数据</div></header>
+<section id="quickNote" hidden><h2>快速验证的适用范围</h2>
+<p>两套求解器使用同一份粗网格。原始工艺保留 43 种、139 条关键字及两个分析步。板缝处保留两侧独立节点，温度按实际节点间距显示。</p>
+<p id="early"></p>
+<small>独立副本只调整第二步历史输出频率。核验全部配对场数据和重合能量记录后，才使用副本的同增量能量。</small></section>
+<section class="bar"><button id="play">播放</button><button id="prev" aria-label="上一帧">‹</button><button id="next" aria-label="下一帧">›</button>
+<input id="scrub" type="range" min="0" value="0" aria-label="时间帧"><b id="time"></b>
+<select id="speed" aria-label="播放速度"><option value=".25">0.25×</option><option value="1" selected>1×</option><option value="2">2×</option></select></section>
+<section><div class="flex split"><h2>工件上表面温度 NT11</h2><small>参考构形 · 从 +Y 观察　横向 +X，向下 −Z</small></div>
+<div id="fields" class="grid"></div><aside id="hint">正在加载内嵌温度场</aside></section>
+<section><div class="flex split"><h2>各实例的最高温节点</h2><div class="flex"><select id="part" aria-label="热点实例"><option>PLATE1-1</option><option>PLATE2-1</option><option>TOOL-1</option></select><select id="axis" aria-label="热点位置"><option>沿焊缝 −Z / mm</option><option>横向 X / mm</option><option>高度 Y / mm</option><option>热点温度</option></select></div></div>
+<div class="flex"><span class="a">━ Abaqus / Explicit</span><span class="d">┄ DGFEM</span></div><canvas id="track" style="width:100%;height:205px;cursor:crosshair"></canvas>
+<div class="scroll"><table><thead><tr><th>实例</th><th>来源</th><th>原始节点号</th><th>温度</th><th>X / mm</th><th>Y / mm</th><th>Z / mm</th><th>热点间距 / mm</th></tr></thead><tbody id="hot"></tbody></table></div>
+<aside>表中位置取变形后坐标。两侧板分别取最大值，等温时按节点顺序取第一个。并列或近似并列时，位置可能跳变。</aside></section>
+<section id="chart"><div class="flex split"><h2>时程与最差位置</h2><div class="flex"><select id="variable" aria-label="结果字段"></select><select id="kind" aria-label="曲线类型"><option>带符号绝对峰值</option><option>逐点最大绝对差</option><option>各时刻最大差处的两值</option></select></div></div>
+<div class="flex"><span class="a">━ Abaqus / Explicit</span><span class="d">┄ DGFEM</span><small id="unit"></small></div>
+<canvas id="curve"></canvas><div id="tip"></div><aside>点击曲线可跳转。节点与单元按实例及原始标签配对，单元取 IP 1，S 的分量顺序为 11、22、33、12、13、23。CSHEAR 取切向合量。曲线按输出时刻连线，计算误差只取原始配对样本。</aside></section>
+<section><h2>能量与质量缩放</h2><div class="scroll"><table><thead><tr><th>量</th><th>Abaqus</th><th>DGFEM</th></tr></thead><tbody id="ener"></tbody></table></div>
+<aside>能量单位 J。ΔH 依据两个温度场分别用初始物理质量与输入比热积分估计。参考点功由输出帧的反力、力矩和运动梯形积分。未分列项还包含内能、边界传热、积分误差等，不能用来判定能量闭合。缺失值标为 —。温度沿用输入温标。</aside></section>
+<section><div class="flex split"><h2>逐项验收</h2><button id="filter">仅看超差</button></div>
+<p>逐点差的时空最大值 ÷ Abaqus 对应字段的时空绝对峰值 × 100%。限值 0.0001%，绝对差 ≤ 10⁻¹⁰ 时按数值零处理。点击任一行定位到最差帧。</p>
+<div class="scroll"><table><thead><tr><th>指标</th><th>样本帧数</th><th>参考峰值</th><th>最大绝对差</th><th>归一误差 / %</th><th>时刻 / s</th><th>标签 / 分量</th><th>判定</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<aside>模型采用原始接触、温度和质量缩放参数。工具按刚体运动，仅比较可用的力学与热学量。两步交界分别保留步末及下一步的第 0 帧。工程验证未覆盖材料混合或焊缝结合质量。</aside></section>
+<footer><a href="P46J.csv">逐帧结果 CSV</a><a href="P46J_hotspots.csv">热点轨迹 CSV</a><a href="P46J_energy.csv">能量记录 CSV</a><a href="P46J.md">复核方法</a></footer>
+</main>
+<script>
+'use strict';
+const run=__P46J_DATA__;
+const $=id=>document.getElementById(id),rows=run.frames,maps=run.maps,end=rows.length-1,duration=rows[end].t,
+names=['PLATE1-1','PLATE2-1','TOOL-1'],source=['Abaqus','DGFEM'],colors=['#006f70','#ca521d'];
+const fmt=v=>v==null?'—':v===0?'0':Number(v.toPrecision(6)).toString();
+const units={NT11:'输入温标',TEMP:'输入温标',U:'m',U2:'m',U3:'m',VR2:'rad/s',RF2:'N',RF3:'N',RM2:'N·m',RFL:'W',HFL:'W/m²',ALLKE:'J',ALLFD:'J',PEEQ:'无量纲'};
+$('mesh').textContent=(run.quick?'快速验证 · ':'原网格 · ')+run.nodes.toLocaleString()+' 个节点 · '+run.cells.toLocaleString()+' 个单元';
+if(run.quick){
+ $('quickNote').hidden=!run.complete;
+ if(run.complete){
+  const p=rows[2].metrics['C1.PLATE1-1.CPRESS'],peak=Math.max(...rows.map(r=>r.hot['TOOL-11'][1]));
+  $('early').textContent='第 100 个增量，接触对 1 在板一节点 '+p[3]+' 的压力为 '+fmt(p[5]/1e6)+' 和 '+fmt(p[6]/1e6)+' MPa（Abaqus、DGFEM）。DGFEM 工具峰温为 '+fmt(peak)+'。存在初始穿入和显著质量缩放，请勿据此选取焊接工艺参数。';
+ }
+ document.querySelector('footer').insertAdjacentHTML('beforeend','<a href="FSW_quick_abaqus.inp">Abaqus 输入</a><a href="FSW_quick_dgfem.inp">DGFEM 输入</a><a href="P46J_support.csv">接触区域</a><a href="P46J_checks.csv">验收汇总</a>');
+}
+const points=maps.rows*maps.cols,group=new Map(),slots=new Uint32Array(510*505);
+for(let y=0;y<505;y++)for(let x=0;x<510;x++)slots[510*y+x]=maps.py[y]*maps.cols+maps.px[x];
+let now=end, timer=0, field='PLATE1-1.NT11',raw,onlyBad=false;
+rows.forEach((r,i)=>Object.entries(r.metrics).forEach(([k,v])=>{
+ if(!group.has(k))group.set(k,{peak:0,diff:-1,count:0});
+ let g=group.get(k);g.count++;g.peak=Math.max(g.peak,Math.abs(v[0]));
+ if(v[2]>g.diff)Object.assign(g,{diff:v[2],idx:i,id:v[3],component:v[4]});
+}));
+let passed=0;
+for(let [k,g] of group){g.pass=g.diff<=Math.max(1e-10,g.peak*1e-6);passed+=Number(g.pass);$('variable').add(new Option(k,k))}
+$('variable').value=field;
+$('summary').innerHTML='<b>'+(run.complete?'完整工艺校核':'阶段快照 · 仅限已核对时段')+'</b><br>'+rows.length+' / 1202 帧　'+duration.toFixed(3)+' / 8 s<br>当前范围通过 <strong>'+passed+' / '+group.size+'</strong> 项';
+$('scrub').max=end;
+const base=['#102b52','#185a94','#13898d','#74bf91','#ecdc7c','#ef903e','#b43130'],err=['#f6f5f9','#cec3e8','#9371c2','#593c98','#311558'];
+const palette=arr=>{let a=arr.map(c=>[1,3,5].map(k=>parseInt(c.slice(k,k+2),16)));
+ return Array.from({length:256},(_,i)=>{let t=i*(a.length-1)/255,j=Math.min(a.length-2,Math.floor(t));return a[j].map((x,k)=>x+(t-j)*(a[j+1][k]-x))})};
+const lut=[palette(base),palette(err)],panels=[];
+['Abaqus · ODB','DGFEM · VTK','逐点绝对差'].forEach((title,i)=>{
+ $('fields').insertAdjacentHTML('beforeend','<div><h3>'+title+'</h3><canvas class="plot" id="c'+i+'" width="510" height="505"></canvas><div class="legend" style="background:linear-gradient(90deg,'+(i===2?err:base).join(',')+')"></div><small class="flex split"><span>'+fmt(i===2?0:maps.min)+'</span><span>'+fmt(i===2?maps.err:maps.max)+'</span></small></div>');
+ const ctx=$('c'+i).getContext('2d');
+ panels.push({ctx,buf:ctx.createImageData(510,505)});
+});
+function fields(r){
+ if(!raw)return;
+ panels.forEach(({ctx,buf},k)=>{
+  let ramp=lut[+(k===2)],offset=(now*3+k)*points;
+  for(let i=0;i<slots.length;i++){let col=ramp[raw[offset+slots[i]]>>8],j=4*i;buf.data[j]=col[0];buf.data[j+1]=col[1];buf.data[j+2]=col[2];buf.data[j+3]=255}
+  ctx.putImageData(buf,0,0);
+  ctx.save();ctx.strokeStyle=k===2?'#493772aa':'#ffffffbb';ctx.lineWidth=1.8;ctx.setLineDash([6,5]);ctx.beginPath();ctx.moveTo(255,0);ctx.lineTo(255,505);ctx.stroke();
+  if(k<2){const z=20-1000*r.metrics['RP.U3'][k];ctx.beginPath();ctx.ellipse(255,5.05*z,51,50.5,0,0,2*Math.PI);ctx.stroke();
+  ctx.setLineDash([]);for(const n of names.slice(0,2)){
+    const p=r.hot[n+k];ctx.beginPath();ctx.arc(255+p[2]*5100,-p[4]*5050,5,0,2*Math.PI);ctx.fillStyle='#142331';ctx.fill();ctx.strokeStyle='white';ctx.stroke()}}
+  ctx.restore()
+ })
+}
+function cells(v){return '<tr>'+v.map(s=>'<td>'+s+'</td>').join('')+'</tr>'}
+function detail(r){
+ $('hot').innerHTML=names.map(n=>{let a=r.hot[n+0],b=r.hot[n+1],gap=1000*Math.hypot(...a.slice(2).map((x,i)=>x-b[2+i]));
+ return [a,b].map((v,i)=>cells([n,source[i],v[0],fmt(v[1]),...v.slice(2).map(x=>fmt(x*1000)),i?fmt(gap):'—'])).join('')}).join('');
+ const a=r.energy,b=r.solver;
+ $('ener').innerHTML=[['动能',a.ALLKE,b.ALLKE],['摩擦耗散',a.ALLFD,b.CFRICWORK],['显热增量 ΔH',b.odb_enthalpy,b.vtk_enthalpy],['外功 / 参考点功估计',a.ALLWK,b.rp_work],['塑性耗散',a.ALLPD],['总能量变化',a.ETOTAL==null?null:a.ETOTAL-rows[0].energy.ETOTAL],['接触生热（含跨步修正）',null,b.CFRICHEAT+b.CFRICADJ],['缩放质量功',a.ALLMW,b.MS_WORK],['未分列机械项',null,b.mech_other],['未分列热项',null,b.thermal_other],['附加质量 / %',null,b.DMASS]].map(v=>cells([v[0],fmt(v[1]),fmt(v[2])])).join('')
+}
+function table(){
+ let body=$('metrics');body.innerHTML='';
+ for(const [key,g] of group){if(onlyBad&&g.pass)continue;
+ body.insertAdjacentHTML('beforeend',cells([key,g.count,fmt(g.peak),fmt(g.diff),fmt(g.peak?100*g.diff/g.peak:null),rows[g.idx].t.toFixed(3),g.id?g.id+' / '+g.component:'—','<b class="'+(g.pass?'yes':'no')+'">'+(g.pass?'通过':'超差')+'</b>']));
+ let tr=body.lastElementChild;tr.className=key===field?'on':'';tr.onclick=()=>{stop();field=key;$('variable').value=field;table();show(g.idx);$('chart').scrollIntoView({block:'center'})}
+ }}
+function graph(c,a,cols,value){
+ let w=c.clientWidth,h=c.clientHeight,dpr=window.devicePixelRatio||1;c.width=w*dpr;c.height=h*dpr;
+ let ctx=c.getContext('2d');ctx.scale(dpr,dpr);ctx.font='12px system-ui';
+ let vs=a.flatMap(r=>cols.map(i=>value(r,i)));
+ let lo=Math.min(...vs),hi=Math.max(...vs);if(lo===hi){lo-=1;hi+=1}
+ const x=t=>87+(w-112)*t/duration,y=v=>h-38-(v-lo)*(h-58)/(hi-lo);
+ ctx.textAlign='right';ctx.fillStyle='#556e7f';ctx.strokeStyle='#e0e6ea';ctx.lineWidth=1;
+ for(let i=0;i<=4;i++){let v=lo+(hi-lo)*i/4;ctx.fillText(Number(v.toPrecision(4)),82,y(v)+3);ctx.beginPath();ctx.moveTo(87,y(v));ctx.lineTo(w-25,y(v));ctx.stroke()}
+ ctx.textAlign='center';for(let i=0;i<=4;i++){let t=duration*i/4;ctx.fillText(fmt(t)+' s',x(t),h-14)}
+ cols.forEach((k,i)=>{ctx.strokeStyle=k===2?'#623899':colors[i];ctx.lineWidth=i?1.8:2.6;ctx.setLineDash(i?[5,3]:[]);ctx.beginPath();for(let r of a)ctx.lineTo(x(r.t),y(value(r,k)));ctx.stroke()});
+ ctx.setLineDash([]);ctx.lineWidth=1;ctx.strokeStyle='#263a46';ctx.beginPath();ctx.moveTo(x(rows[now].t),10);ctx.lineTo(x(rows[now].t),h-34);ctx.stroke();
+}
+function curve(){
+ const pos=$('axis').selectedIndex,name=$('part').value;
+ graph($('track'),rows,[0,1],(r,i)=>r.hot[name+i][[4,2,3,1][pos]]*[-1000,1000,1000,1][pos]);
+ graph($('curve'),rows.filter(r=>r.metrics[field]),[[0,1],[2],[5,6]][$('kind').selectedIndex],(r,i)=>r.metrics[field][i]);
+ let v=rows[now].metrics[field];$('unit').textContent=field+' · '+(units[field.split('.').at(-1)]||'Pa');
+ $('tip').textContent=v?'最大绝对差 '+fmt(v[2])+(v[3]?'　标签 '+v[3]+'　分量 '+v[4]:'')+'　该处 Abaqus '+fmt(v[5])+'　DGFEM '+fmt(v[6]):'当前时刻没有对应历史输出';
+}
+function show(i){now=Math.min(end,Math.max(0,i));let r=rows[now];$('scrub').value=now;$('time').textContent=r.t.toFixed(3)+' s　步 '+r.step+' · 帧 '+r.frame+' · 增量 '+r.inc;fields(r);detail(r);curve()}
+function stop(){cancelAnimationFrame(timer);timer=0;$('play').textContent='播放'}
+function jump(t){let i=rows.findIndex(r=>r.t>=t);return i<0?end:i}
+$('play').onclick=()=>{if(timer){stop();return}if(now===end)show(0);const start=performance.now(),base=rows[now].t;$('play').textContent='暂停';
+ function tick(ts){let i=jump(base+(ts-start)*Number($('speed').value)/1000);if(i!==now)show(i);if(i===end)stop();else timer=requestAnimationFrame(tick)}
+ timer=requestAnimationFrame(tick)};
+for(const id of ['track','curve'])$(id).onclick=e=>{stop();show(jump((e.offsetX-87)/($(id).clientWidth-112)*duration))};
+$('axis').onchange=$('part').onchange=curve;
+$('prev').onclick=()=>{stop();show(now-1)};$('next').onclick=()=>{stop();show(now+1)};
+$('scrub').oninput=e=>{stop();show(+e.target.value)};$('variable').onchange=e=>{field=e.target.value;table();curve()};
+$('kind').onchange=curve;$('filter').onclick=()=>{onlyBad=!onlyBad;$('filter').textContent=onlyBad?'查看全部':'仅看超差';table()};
+window.addEventListener('resize',curve);table();show(now);
+(async()=>{const s=atob(maps.raw),bytes=new Uint8Array(s.length);for(let i=0;i<s.length;i++)bytes[i]=s.charCodeAt(i);
+ const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+ raw=new Uint16Array(await new Response(stream).arrayBuffer());if(raw.length!==rows.length*points*3)throw Error('数据长度异常');fields(rows[now]);
+ $('hint').textContent='两张温度图共用全时程色标，差值图使用独立色标。中缝两列各属一块板。虚线圆为工具投影示意，圆点标记各板最高温节点的当前平面位置。色块只用于显示，误差取原始数据。'
+})().catch(e=>{$('hint').textContent='温度图解码失败，请用新版 Edge 或 Chrome 打开。'+e.message});
+</script></html>

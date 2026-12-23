@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,10 +74,13 @@ public:
 
     // 对外求值：先缩放/平移时间，取派生类曲线值，再缩放/平移幅值
     double evaluate(double time) const;
+    // 仅在整个时间段斜率恒定时返回精确斜率，其余情况由积分器差分。
+    std::optional<double> linearRate(double start, double end) const;
 
 protected:
     // 原始曲线 f(t)，由派生类实现
     virtual double value(double time) const = 0;
+    virtual std::optional<double> slope(double, double) const { return std::nullopt; }
 
 private:
     std::string name_;

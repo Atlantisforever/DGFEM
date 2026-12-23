@@ -4,6 +4,7 @@
 #include <string>
 #include <array>
 #include <optional>
+#include "ThermalInput.h"
 #include <map>
 #include <utility>
 #include <vector>
@@ -39,6 +40,17 @@ public:
         inputKeywords_ = std::move(keywords);
     }
 
+    const HeatProps& heat() const { return heat_; }
+    void setHeat(const HeatProps& props);
+    // 温度相关物性。密度以初温查询，其他物性以本次积分温度查询。
+    virtual bool thermalSolid() const { return false; }
+    // 初始温度施加后初始化材料历史。仅在分析起点调用，不推进塑性或耗散。
+    virtual void initThermalPoint(double, MaterialPointState&) const {}
+    virtual double densityAt(double t) const;
+    virtual double conductAt(double t) const;
+    virtual double heatCapAt(double t) const;
+    virtual double expandAt(double t) const;
+    virtual std::array<double,2> elasticAt(double t) const;
     double density() const { return density_; }
     void setDensity(double rho) { density_ = rho; }
 
@@ -103,9 +115,12 @@ protected:
     // 在正交切向基中旋转对称张量，数组第三个分量存放张量剪切量。
     static std::array<double, 3> rotatePlaneTensor(const std::array<double, 3>& value, double angle);
     void solidElasticPredictor(const MaterialPointKinematics& kin, MaterialPointState& trial) const;
+    void solidElasticPredictor(const MaterialPointKinematics& kin, MaterialPointState& trial,
+                               std::array<double,6>* plasticStrain) const;
     // ---- 全部数据（任何派生材料类不再持有数据成员）----
     std::string name_;
     std::vector<MaterialKeywordData> inputKeywords_; // 保留读取到的 Abaqus 材料关键字及原始数据
+    HeatProps heat_;
     double density_ = 0.0;     // 质量密度（*DENSITY）
 
     double young_ = 0.0;       // 弹性模量 E（*ELASTIC）

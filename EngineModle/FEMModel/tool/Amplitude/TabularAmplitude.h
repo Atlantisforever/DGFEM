@@ -24,6 +24,7 @@ public:
 
 protected:
     double value(double time) const override;
+    std::optional<double> slope(double start, double end) const override;
 
 private:
     std::vector<std::pair<double, double>> points_;   // (time, amplitude)

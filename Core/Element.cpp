@@ -23,6 +23,8 @@
 #include "../EngineModle/FEMModel/Element/Special/Cohesive/CohesiveElement.h"
 #include "../EngineModle/FEMModel/Element/Special/Cohesive/COH3D8.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D4.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8RT.h"
+#include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D4T.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D10.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D5.h"
 #include "../EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D6.h"
@@ -136,12 +138,25 @@ void Element::mapCoarsen(const std::vector<const Element*>&) {
 
 void Element::ComputeMass() const {
     if (!meshActive()) return;
-    const auto mass = massTerms();
+    auto mass = massTerms();
+    for (double& value : mass) value *= massScale_;
     addNodalMass(part_->model()->dofManager().layout(*this), mass);
+}
+
+double Element::rawTimeInc(const Step&, const TimeControl&) const {
+    throw std::logic_error("mass scaling unavailable for " + type());
 }
 
 std::vector<double> Element::massTerms() const {
     rejectMass();
+}
+
+std::array<double,8> Element::heatLoad(const HeatLoad&) const {
+    throw std::logic_error("heat load unavailable for " + type());
+}
+
+HeatTerms Element::heatTerms() const {
+    throw std::logic_error("thermal integration unavailable for " + type());
 }
 
 void Element::addNodalMass(const ElementDofLayout& layout, const std::vector<double>& mass) const {
@@ -156,6 +171,7 @@ void Element::addNodalMass(const ElementDofLayout& layout, const std::vector<dou
     for (std::size_t i = 0; i < nDof; ++i) {
         entry = &layout.entries[i];
         nd = nodes_[entry->nodeIndex];
+        if (entry->component == Node::kDofTemperature && mass[i] == 0.) continue;
         nd->addDofMass(entry->component, mass[i]);
     }
 }
@@ -200,9 +216,9 @@ Element::Element(int id, std::string type, const std::vector<int>& nodeIds,
              t == "COH2D4" || t == "R3D4") geometryShape_ = GeometryShape::Quad4;
     else if (t == "CPS8" || t == "CPE8" || t == "CAX8" ||
              t == "S8" || t == "S8R" || t == "S8RT") geometryShape_ = GeometryShape::Quad8;
-    else if (t == "C3D4") geometryShape_ = GeometryShape::Tetra4;
+    else if (t == "C3D4" || t == "C3D4T") geometryShape_ = GeometryShape::Tetra4;
     else if (t == "C3D10") geometryShape_ = GeometryShape::Tetra10;
-    else if (t == "C3D8" || t == "C3D8R") geometryShape_ = GeometryShape::Hex8;
+    else if (t == "C3D8" || t == "C3D8R" || t == "C3D8RT") geometryShape_ = GeometryShape::Hex8;
     else if (t == "C3D20" || t == "C3D20R") geometryShape_ = GeometryShape::Hex20;
     else if (t == "C3D6" || t == "COH3D6") geometryShape_ = GeometryShape::Wedge6;
     else if (t == "C3D15" || t == "C3D15R" || t == "COH3D15") geometryShape_ = GeometryShape::Wedge15;
@@ -301,6 +317,7 @@ std::optional<ElementDofLayout> Element::dofLayout() const {
         // 当前接入自由度映射的部分热、孔压、声学单元；单元物理求解仍需各自实现。
         {"DC1D2", {2, C::Temperature}}, {"DC2D4", {4, C::Temperature}},
         {"CAX4RT", {4, C::PlaneTemperature}}, {"C3D8T", {8, C::SpaceTemperature}},
+        {"C3D8RT", {8, C::SpaceTemperature}}, {"C3D4T", {4, C::SpaceTemperature}},
         {"C3D8P", {8, C::SpacePorePressure}},
         {"AC1D2", {2, C::AcousticPressure}}, {"AC3D8", {8, C::AcousticPressure}},
         {"ACIN3D8", {8, C::AcousticPressure}},
@@ -605,7 +622,7 @@ ElementNodeCount connectivityNodeCount(const std::string& type) {
         {"CAX3", {3, 3}}, {"CAX4", {4, 4}}, {"CAX4R", {4, 4}}, {"CAX4RT", {4, 4}},
         {"CAX6", {6, 6}}, {"CAX8", {8, 8}}, {"CAX8R", {8, 8}},
         {"C3D4", {4, 4}}, {"C3D4E", {4, 4}}, {"C3D5", {5, 5}}, {"C3D6", {6, 6}},
-        {"C3D8", {8, 8}}, {"C3D8R", {8, 8}}, {"C3D8T", {8, 8}}, {"C3D8P", {8, 8}},
+        {"C3D8", {8, 8}}, {"C3D8R", {8, 8}}, {"C3D8RT", {8, 8}}, {"C3D4T", {4, 4}}, {"C3D8T", {8, 8}}, {"C3D8P", {8, 8}},
         {"C3D10", {10, 10}}, {"C3D10H", {10, 10}}, {"C3D15", {15, 15}}, {"C3D15R", {15, 15}},
         {"C3D20", {20, 20}}, {"C3D20R", {20, 20}},
         {"S3", {3, 3}}, {"S3R", {3, 3}}, {"S3T", {3, 3}}, {"S3RT", {3, 3}},
@@ -657,6 +674,8 @@ std::unique_ptr<Element> createElementByType(const std::string& type, int id,
         return std::make_unique<CPS4>(id, nodeIds);
     if (t == "CPE4" && nn == 4)
         return std::make_unique<CPE4>(id, nodeIds);
+    if (t == "C3D4T" && nn == 4) return std::make_unique<C3D4T>(id, nodeIds);
+    if (t == "C3D8RT" && nn == 8) return std::make_unique<C3D8RT>(id, nodeIds);
     if (t == "C3D4" && nn == 4) return std::make_unique<C3D4>(id, nodeIds);
     if (t == "C3D5" && nn == 5) return std::make_unique<C3D5>(id, nodeIds);
     if (t == "C3D6" && nn == 6) return std::make_unique<C3D6>(id, nodeIds);

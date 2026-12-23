@@ -109,7 +109,9 @@ DGFEM/
 │  ├─ Electromagnetic/
 │  ├─ Soils/
 │  ├─ Visco/
-│  ├─ SteadyStateDynamics/
+│  ├─ SysWeld/
+│  │  ├─ SysWeldSolver.h / SysWeldSolver.cpp
+│  │  └─ SteadyStateDynamicsSolver.h / SteadyStateDynamicsSolver.cpp
 │  ├─ Generic/
 │  ├─ SolverFactory.h / SolverFactory.cpp
 │  └─ Solvers.h

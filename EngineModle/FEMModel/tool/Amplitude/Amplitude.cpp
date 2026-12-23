@@ -1,6 +1,7 @@
 #include "Amplitude.h"
 
 #include <stdexcept>
+#include <algorithm>
 #include <utility>
 
 namespace DGFEM {
@@ -22,6 +23,17 @@ double Amplitude::evaluate(double time) const {
     const double shiftY = param(Param::ShiftY);
     const double scaledTime = (time - shiftX) / scaleX;
     return scaleY * value(scaledTime) + shiftY;
+}
+
+std::optional<double> Amplitude::linearRate(double start, double end) const {
+    double a, b;
+    if (scaleX()==0.) throw std::runtime_error("zero amplitude time scale");
+    a = (start-shiftX())/scaleX();
+    b = (end-shiftX())/scaleX();
+    if (b<a) std::swap(a,b);
+    const auto rate = slope(a,b);
+    if (!rate) return std::nullopt;
+    return *rate*scaleY()/scaleX();
 }
 
 } // namespace DGFEM

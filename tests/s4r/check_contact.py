@@ -36,7 +36,7 @@ def read_frame(path, count):
     return time, disp, force, press, balance, hypot(*torque), lines
 
 
-def check(folder, output):
+def check(folder, output, *, onset=10):
     rows = []
     for i in range(41):
         path = folder / f"s4r_hemisphere_plate_contact_step1_{i}.vtk"
@@ -53,10 +53,10 @@ def check(folder, output):
             row[name+"_CFN3_N"] = sum(v[2] for v in f[nodes])
             row[name+"_active_nodes"] = sum(hypot(*v) > 1.e-6 for v in f[nodes])
         row.update(upper_peak_CPRESS_MPa=max(p[425:]), residual_N=bal, moment_Nmm=moment)
-        if i < 10:
-            assert max(p) == 0 and all(hypot(*v) == 0 for v in f)
+        if max(p) == 0:
+            assert all(hypot(*v) == 0 for v in f), row
         else:
-            assert row["lower_CFN3_N"] < 0 < row["upper_CFN3_N"] and max(p) > 0
+            assert row["lower_CFN3_N"] < 0 < row["upper_CFN3_N"], row
         rows.append(row)
     assert rows[-1]["lower_min_U3_mm"] < -9 and rows[-1]["upper_max_PEEQ"] > 0
     with output.open("w", newline="") as stream:
@@ -65,7 +65,14 @@ def check(folder, output):
         writer.writerows(rows)
     print(rows[-1])
     print("max residuals", max(r["residual_N"] for r in rows), max(r["moment_Nmm"] for r in rows))
+    if onset is not None:
+        check_onset(rows, onset)
     return rows
+
+
+def check_onset(rows, onset):
+    active = [r["frame"] for r in rows if r["upper_CFN3_N"]>0.]
+    assert active == list(range(onset, 41)), (onset, active)
 
 
 def compare(rows, reference, output):

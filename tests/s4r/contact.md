@@ -1,11 +1,12 @@
 # S4R 半球与平板接触回归
 
-从仓库根目录运行。前两个测试使用临时目录，半球试验按原始 INP 输出 41 帧。
+从仓库根目录运行。前三个测试使用临时目录，半球试验按原始 INP 输出 41 帧。
 
 ```powershell
-$exe = 'build/p37opt/DGFEM.exe'
+$exe = 'build/windows-x64-release/DGFEM.exe'
 python -B tests/s4r/contact_smoke.py $exe
 python -B tests/s4r/contact_geometry.py $exe
+python -B tests/s4r/contact_finite.py $exe --jobs 3
 $dir = 'build/contact-test'
 New-Item -ItemType Directory -Force -Path $dir
 Copy-Item tests/s4r/s4r_hemisphere_plate_contact.inp $dir
@@ -31,7 +32,9 @@ AMR 回归耗时较长，脚本会生成输入和结果；重复运行时请换�
 
 法向罚刚度取 0.1 × min(E₁L₁, E₂L₂)，L 对壳取厚度，对实体取参考面面积平方根。此系数为 DGFEM 的估计。压缩时反力按投影点形函数分配，分离时归零。接触贡献进入内力，当前命中的罚弹簧刚度参与稳定增量估计。
 
-接触支持显式指定的 `*CONTACT PAIR`、有限滑移、无摩擦硬接触、PENALTY 和 WEIGHT=0。固定网格为基础范围；S4R 局部细化已接入活动面重解析，半球压板回归覆盖最高二级及 PEEQ/转角双判据。该回归不覆盖粗化或所有跨 Step 重绑情形。暂不支持自动全局接触、自接触、摩擦及接触对删除。离散搜索不能保证捕获一步内跨越搜索区域的高速碰撞。
+上述罚刚度和节点投影描述默认点面 HARD 路径。有限滑移接触对支持 HARD、LINEAR、主从加权、接触阻尼与库仑摩擦。直接面积分、罚 Mortar 和三种方法的大变形复查见 [P46 F 面面接触验证](../P46F_surface.md)。壳面侧距按初始均匀厚度确定，方向随当前构形更新。
+
+S4R 无摩擦局部细化已接入活动面重解析，半球压板回归覆盖最高二级及 PEEQ/转角双判据。该回归不覆盖粗化或所有跨 Step 重绑情形。暂不支持自动全局接触、自接触、摩擦历史跨 AMR 转移及接触对删除。离散搜索不能保证捕获一步内跨越搜索区域的高速碰撞。
 
 ## 验证口径
 
@@ -40,7 +43,7 @@ AMR 回归耗时较长，脚本会生成输入和结果；重复运行时请换�
 - 半球试验检查各帧合力、关于全局原点的合力矩、压力非负性、接触起始输出帧以及变形。分析脚本依照该文件的节点和单元顺序分组。前 425 个节点属平板，随后 321 个属半球。应力云图的额外绘图点不计入合力。
 - AMR 脚本从固定网格半球输入生成最高二级的局部细化输入，验证接触面在活动子单元切换后重解析，并导出逐帧 L0/L1/L2 单元数、接触合力历史及可拖动网格动画。
 - `contact_amr_load_rebind.py` 用短时程在自适应平板上施加 `DSLOAD`，验证切网时分布载荷和接触面都重新绑定到活动叶；同时检查新生成的平板节点确实接收到接触反力。
-- CFORCE 输出节点矢量 CNORMF。CSTRESS 输出 CPRESS，取分配的法向力标量除以当前相邻面片按面节点数均分的面积之和。按 ModelNodeId 去重。PEEQ 取单元所有截面点最大值。
+- CFORCE 输出节点矢量 CNORMF 和 CSHEARF。CSTRESS 输出 CPRESS 和 CSHEAR。当前节点影响面积由相邻面上形函数的面积积分累加得到，CPRESS 取分配的法向力标量除以该面积。按 ModelNodeId 去重。PEEQ 取单元所有截面点最大值。
 - 脚本检验接触基本性质，不能代替求解器精度验收。与 Abaqus 比较时应保留各自的实际帧时刻。
 
 如已有 Abaqus 的 hemisphere_contact_history.csv，在 check_contact.py 的命令末尾追加 `--reference <CSV路径>`，将同时生成 history.comparison.csv。参考值为零时相对误差留空。

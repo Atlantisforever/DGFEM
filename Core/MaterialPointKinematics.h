@@ -8,6 +8,10 @@ namespace DGFEM {
 
 // 单元传给材料的本次积分点运动学和时间。材料历史由积分点状态持有。
 struct MaterialPointKinematics {
+    bool coupled = false; // 温度场与三维应力在同一增量计算
+    double volRatio = 1.; // 当前积分体积 / 参考体积，用于输运耗散能密度
+    bool endGrad = false; // 一阶实体使用步末构形的速度梯度
+    double oldTemp = 0., newTemp = 0.; // 已接受和试算的积分点温度
     std::array<double, 3> strain{}; // 壳面空间对数应变，保留原总量接口 [11, 22, 2×12]
     // 三维几何分量顺序为 [11, 22, 33, 12, 13, 23]，剪切采用工程分量。
     // 第 3 方向取局部法向，平面应力材料按其约束闭合物理厚度响应。

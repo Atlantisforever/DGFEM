@@ -9,6 +9,7 @@
 #include "MaterialType/OgdenMaterial.h"
 #include "MaterialType/PlasticMaterial.h"
 #include "MaterialType/SuperelasticMaterial.h"
+#include "MaterialType/ThermoViscoplasticMaterial.h"
 
 namespace DGFEM {
 
@@ -36,6 +37,10 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
     }
     if (definition.plastic && !definition.elastic) {
         error = "*PLASTIC requires a supported *ELASTIC definition";
+        return nullptr;
+    }
+    if (definition.heat.rateJC && !definition.heat.hardJC) {
+        error = "*RATE DEPENDENT, TYPE=JOHNSON COOK requires *PLASTIC, HARDENING=JOHNSON COOK";
         return nullptr;
     }
     if (definition.superelastic && !definition.elastic) {
@@ -71,6 +76,12 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
             material = std::make_unique<HyperelasticMaterial>(definition.name);
             break;
         }
+    } else if (definition.heat.hardJC) {
+        if (!definition.elastic) {
+            error = "Johnson-Cook plasticity requires *ELASTIC";
+            return nullptr;
+        }
+        material = std::make_unique<ThermoViscoplasticMaterial>(definition.name);
     } else if (definition.plastic) {
         material = std::make_unique<PlasticMaterial>(definition.name, definition.isotropicHardening);
     } else if (definition.superelastic) {
@@ -85,6 +96,7 @@ std::unique_ptr<Material> MaterialFactory::create(const MaterialDefinition& defi
         return nullptr;
     }
 
+    material->setHeat(definition.heat);
     if (definition.density) material->setDensity(*definition.density);
     if (definition.elastic) {
         material->setElastic((*definition.elastic)[0], (*definition.elastic)[1]);

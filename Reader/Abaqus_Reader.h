@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_set>
 
 #include "../Core/Reader_KeyFile.h"
 #include "../Core/Step.h"
@@ -65,6 +66,10 @@ private:
         // processKeyword 跳过后续关键字直到 *END INSTANCE，
         // 防止无效实例的内嵌几何漏进 Assembly 作用域。
         bool discardInstance = false;
+        std::unordered_set<std::string> orderTwo; // 采用二阶运动学的实体截面控制名
+        bool coupled = false; // 预扫全文件，使步前材料表按显式热力输入处理
+        bool inProp = false;  // 当前处于 SURFACE INTERACTION 的属性子块中
+        bool gapSet = false;  // 同一组接触属性只能定义一次摩擦生热
 
         // 当前正在收集的 *MATERIAL 定义。材料子关键字没有 *END MATERIAL，
         // 因此持续收集到下一个 *MATERIAL 或文件结束，再交给 MaterialFactory 创建。
@@ -108,6 +113,7 @@ private:
         bool hasAssembly = false;
     };
 
+    bool readHeat(const KeywordRecord& rec, FemModle& model, Context& ctx);
     void processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx);
 
     void handleHeading(const KeywordRecord& rec, FemModle& model);
@@ -176,7 +182,6 @@ private:
 
     Step& getOrCreateCurrentStep(FemModle& model, Context& ctx);
 
-    bool firstElementLogEmitted_ = false;
 
 
     // ---- 节点编号命名空间（Abaqus 节点号按 *PART 局部编号）----

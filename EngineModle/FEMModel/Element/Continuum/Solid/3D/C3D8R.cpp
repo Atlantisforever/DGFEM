@@ -23,6 +23,12 @@ constexpr int signs[C3D8R::kNumNodes][3] = {
 };
 // 张量下标对应的本构槽位，顺序为 11、22、33、12、13、23。
 constexpr int stressSlot[3][3] = {{0, 3, 4}, {3, 1, 5}, {4, 5, 2}};
+// 以 ξ、η、ζ 正向排列的四条平行自然边。每条边上两个形函数的该向导数互为相反数。
+constexpr int edges[3][4][2] = {
+    {{0,1}, {3,2}, {4,5}, {7,6}},
+    {{0,3}, {1,2}, {4,7}, {5,6}},
+    {{0,4}, {1,5}, {2,6}, {3,7}}
+};
 constexpr double gauss = 0.57735026918962576451;
 constexpr double centerWeight = 8.0; // [-1, 1]^3 单点积分的权重
 constexpr int numHourglassModes = 4;
@@ -40,7 +46,27 @@ double dot(const std::array<double, 3>& a, const std::array<double, 3>& b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+// 三组对应边的向量各自完全相等时，三线性映射退化为仿射映射。
+// 不用容差判断，轻微翘曲仍走八点积分。
+bool affineBrick(const std::array<std::array<double,3>,C3D8R::kNumNodes>& coords) {
+    for (const auto& group : edges) {
+        for (int i=0; i<3; ++i) {
+            const double span = coords[group[0][1]][i] - coords[group[0][0]][i];
+            for (int k=1; k<4; ++k) {
+                if (coords[group[k][1]][i] - coords[group[k][0]][i] != span) return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+std::array<int,4> C3D8R::faceIds(const std::string& label) {
+    if (label.size()!=2 || label[0]!='S' || label[1]<'1' || label[1]>'6')
+        throw std::invalid_argument("expected a brick face S1..S6");
+    return faceNodes[label[1]-'1'];
+}
 
 ContactFace C3D8R::contactFace(const std::string& label) const {
     if (label.size()!=2 || label[0]!='S' || label[1]<'1' || label[1]>'6')
@@ -48,7 +74,7 @@ ContactFace C3D8R::contactFace(const std::string& label) const {
     ContactFace face;
     face.count = 4;
     face.solid = true;
-    const auto& ids = faceNodes[label[1]-'1'];
+    const auto ids = faceIds(label);
     for (int i=0; i<4; ++i) face.nodes[i] = node(ids[i]);
     // 参考面面积的平方根仅用于刚度估计，实体接触面没有附加厚度。
     std::array<double,3> a, b;
@@ -62,7 +88,10 @@ ContactFace C3D8R::contactFace(const std::string& label) const {
 }
 
 C3D8R::C3D8R(int id, const std::vector<int>& nodeIds)
-    : Solid3DElement(id, "C3D8R", nodeIds, 12, kNumGaussReduced, true) {}
+    : C3D8R(id, nodeIds, "C3D8R") {}
+
+C3D8R::C3D8R(int id, const std::vector<int>& nodeIds, const char* type)
+    : Solid3DElement(id, type, nodeIds, 12, kNumGaussReduced, true) {}
 
 void C3D8R::validateForceInputs(const Step& step, const TimeControl* clock) const {
     if (!clock || !integrationPointsValid() || numIntegrationPoints() != kNumGaussReduced || !step.nlgeom()) {
@@ -134,10 +163,12 @@ void C3D8R::addGeometryPoint(const std::array<std::array<double, 3>, kNumNodes>&
     double det; // 自然坐标到空间坐标的体积积分因子
 
     shapeAt(natural, values, derivs);
-    for (int a = 0; a < kNumNodes; ++a) {
-        for (int q = 0; q < 3; ++q) {
+    // 先作边向量再加权，避免轴向伸缩时无关的坐标分量相消后留下虚假剪切。
+    for (int q = 0; q < 3; ++q) {
+        for (const auto& edge : edges[q]) {
+            const int a = edge[0], b = edge[1];
             for (int i = 0; i < 3; ++i) {
-                jac[q][i] += derivs[a][q] * (coords[a][i] - coords[0][i]);
+                jac[q][i] += derivs[b][q] * (coords[b][i] - coords[a][i]);
             }
         }
     }
@@ -163,9 +194,19 @@ C3D8R::Geometry C3D8R::integrateGeometry(const std::array<std::array<double, 3>,
     Geometry geom; // 当前构形的积分体积、节点体积和体积平均梯度
     std::array<double, 3> natural; // 高斯点的三个自然坐标
 
-    for (const auto& q : signs) {
-        natural = {q[0] * gauss, q[1] * gauss, q[2] * gauss};
-        addGeometryPoint(coords, natural, geom);
+    // 常 Jacobian 下，N 和自然导数对每个变量至多一次，中心值就是体积平均值。
+    // 直接保留成对梯度的对称性，避免八点累加顺序在轴向加载下引入剪应力。
+    if (affineBrick(coords)) {
+        addGeometryPoint(coords, {0.,0.,0.}, geom);
+        geom.volume *= centerWeight;
+        for (auto& value : geom.nodeVol) value *= centerWeight;
+        for (auto& grad : geom.grad)
+            for (auto& value : grad) value *= centerWeight;
+    } else {
+        for (const auto& q : signs) {
+            natural = {q[0] * gauss, q[1] * gauss, q[2] * gauss};
+            addGeometryPoint(coords, natural, geom);
+        }
     }
     if (!std::isfinite(geom.volume)) {
         throw std::runtime_error("C3D8R has a non-finite volume");
@@ -196,7 +237,8 @@ std::vector<double> C3D8R::massTerms() const {
     std::vector<double> mass; // 与自由度布局同序的节点集中质量
 
     layout = &massInputs(mat);
-    mat = &solidMaterial(mat);
+    if (!mat) failMass("missing brick material");
+    if (!hasHeat()) mat = &solidMaterial(mat);
     mass = explicitMass(*layout, *mat);
     return mass;
 }
@@ -208,9 +250,11 @@ std::vector<double> C3D8R::explicitMass(const ElementDofLayout& layout, const Ma
 
     reference = referenceCoordinates();
     geom = integrateGeometry(reference);
+    const double rho = refDensity(material,geom);
     mass.reserve(layout.entries.size());
     for (const ElementDofEntry& entry : layout.entries) {
-        mass.push_back(material.density() * geom.nodeVol[entry.nodeIndex]);
+        mass.push_back(entry.component == Node::kDofTemperature ? 0. :
+                       rho * geom.nodeVol[entry.nodeIndex]);
     }
     return mass;
 }
@@ -242,11 +286,24 @@ double C3D8R::characteristicLength(const double* coords) const {
     return characteristicLength(geom);
 }
 
-double C3D8R::waveSpeed(const Material& material, double density) {
+// 质量、波速和体黏性统一使用参考密度，避免升温引入虚假质量。
+double C3D8R::refDensity(const Material& mat, const Geometry& geom) const {
+    double t0, rho;
+    t0 = 0.;
+    if (!mat.heat().rho.empty()) {
+        for (int a=0; a<kNumNodes; ++a) t0 += geom.nodeVol[a]*node(a)->initTemp();
+    }
+    rho = mat.densityAt(t0/geom.volume);
+    if (!(rho>0.) || !std::isfinite(rho)) failMass("invalid brick density");
+    return rho;
+}
+
+double C3D8R::waveSpeed(const Material& material, double density) const {
     double young, poisson; // 弹性模量和泊松比
 
-    young = material.young();
-    poisson = material.poisson();
+    const auto props = material.elasticAt(newTemp_);
+    young = props[0];
+    poisson = props[1];
     return std::sqrt(young * (1.0 - poisson) /
                      ((1.0 + poisson) * (1.0 - 2.0 * poisson) * density));
 }
@@ -276,8 +333,9 @@ double C3D8R::stableTimeInc(const BulkViscosity* visc, double dt) const {
     ref = integrateGeometry(refCoords);
     cur = integrateGeometry(curCoords);
 
-    minMass = mat->density() * *std::min_element(ref.nodeVol.begin(), ref.nodeVol.end());
-    density = mat->density() * ref.volume / cur.volume;
+    const double rho0 = refDensity(*mat,ref);
+    minMass = rho0 * *std::min_element(ref.nodeVol.begin(), ref.nodeVol.end());
+    density = rho0 * ref.volume / cur.volume;
     speed = waveSpeed(*mat, density);
     bound = cur.volume * density * speed * speed * gradNorm(cur);
     if (hourglassControl()) {
@@ -304,7 +362,7 @@ double C3D8R::stableTimeInc(const BulkViscosity* visc, double dt) const {
         midpointMotion(curCoords, dt, midCoords, vel);
         mid = dt > 0.0 ? integrateGeometry(midCoords) : cur;
         rate = volumeRate(mid, vel);
-        midSpeed = waveSpeed(*mat, mat->density() * ref.volume / mid.volume);
+        midSpeed = waveSpeed(*mat, rho0 * ref.volume / mid.volume);
         scaled = characteristicLength(mid) * rate / midSpeed;
         ratio = visc->dampingRatio(scaled);
     }
@@ -400,31 +458,36 @@ std::array<double, C3D8R::kNumNodes> C3D8R::hourglassMode(
     return gamma;
 }
 
-double C3D8R::hourglassStiffness(const Geometry& geom, const Material& material) {
+double C3D8R::hourglassStiffness(const Geometry& geom, const Material& material) const {
     double shear; // 材料剪切模量
 
-    shear = material.young() / (2.0 * (1.0 + material.poisson()));
+    const auto props = material.elasticAt(newTemp_);
+    shear = props[0]/(2.*(1.+props[1]));
     return 0.1 * shear * geom.volume * gradNorm(geom);
 }
 
-void C3D8R::addHourglassLoads(const std::array<std::array<double, 3>, kNumNodes>& reference,
-                              const std::array<std::array<double, 3>, kNumNodes>& current,
-                              const Geometry& geom, double stiffness,
-                              std::array<std::array<double, 3>, kNumNodes>& loads) {
-    std::array<double, kNumNodes> gamma; // 当前沙漏模态的节点系数
-    std::array<double, 3> ampl; // 当前沙漏模态在三个空间方向上的振幅
+void C3D8R::addHourglassLoads(const std::array<std::array<double, 3>, kNumNodes>& coords,
+                              const std::array<std::array<double, 3>, kNumNodes>& motion,
+                              const Geometry& geom, double factor, const MaterialPointKinematics& kin,
+                              std::array<std::array<double, 3>, kNumNodes>& loads) const {
+    std::array<std::array<double,kNumNodes>,numHourglassModes> gamma; // 各沙漏模态的节点投影
+    std::array<std::array<double,3>,numHourglassModes> ampl{}; // 各模态的三向振幅
 
     for (int mode = 0; mode < numHourglassModes; ++mode) {
-        gamma = hourglassMode(reference, geom, mode);
-        ampl = {};
+        gamma[mode] = hourglassMode(coords, geom, mode);
         for (int a = 0; a < kNumNodes; ++a) {
             for (int i = 0; i < 3; ++i) {
-                ampl[i] += gamma[a] * (current[a][i] - current[0][i]);
+                ampl[mode][i] += gamma[mode][a] * (motion[a][i] - motion[0][i]);
             }
         }
+    }
+    for (auto& mode : ampl)
+        for (double& value : mode) value *= factor;
+    relaxModes(kin,ampl);
+    for (int mode = 0; mode < numHourglassModes; ++mode) {
         for (int a = 0; a < kNumNodes; ++a) {
             for (int i = 0; i < 3; ++i) {
-                loads[a][i] += stiffness * gamma[a] * ampl[i];
+                loads[a][i] += gamma[mode][a] * ampl[mode][i];
             }
         }
     }
@@ -445,13 +508,13 @@ std::array<std::array<double, 3>, C3D8R::kNumNodes> C3D8R::stressLoads(
 }
 
 double C3D8R::viscousStress(const BulkViscosity* viscosity, const Material& material,
-                            const Geometry& midpoint, double density, double trace) {
+                            const Geometry& midpoint, double density, double trace) const {
     double length, speed, scaled; // 中点特征长度、膨胀波速和无量纲体积应变率
 
     if (!viscosity) {
         return 0.0;
     }
-    length = characteristicLength(midpoint);
+    length = viscLength(midpoint);
     speed = waveSpeed(material, density);
     scaled = length * trace / speed;
     // 展开后，压缩侧的二次黏性应力为 -ρ (b2 L div(v))²。
@@ -482,8 +545,12 @@ void C3D8R::getIntForce(const Step& step, TimeControl* clock) const {
     const MaterialPointState* state; // 本次内力使用的积分点状态
     double stiff, trace, density, damping; // 沙漏刚度、体积应变率、中点密度、体积黏性应力
 
+    if (!meshActive()) return;
     validateForceInputs(step, clock);
     mat = &solidMaterial(section() ? section()->material() : nullptr);
+    kin.coupled = hasHeat() && step.heat().explicitTD;
+    kin.oldTemp = oldTemp_;
+    kin.newTemp = newTemp_;
     kin.dt = clock->usedDt();
     kin.stepTime = clock->currentTime();
     kin.totalTime = clock->analysisTime();
@@ -496,7 +563,10 @@ void C3D8R::getIntForce(const Step& step, TimeControl* clock) const {
     cur = integrateGeometry(curCoords);
     midpointMotion(curCoords, kin.dt, midCoords, velocity);
     mid = kin.dt > 0.0 ? integrateGeometry(midCoords) : cur;
-    buildKinematics(curCoords, velocity, ref, mid, kin);
+    // 速度均为半步值，截面精度控制只改变速度梯度的空间构形。
+    buildKinematics(curCoords, velocity, ref, section()->secondOrder() ? mid : cur, kin);
+    kin.volRatio = cur.volume/ref.volume;
+    kin.endGrad = !section()->secondOrder();
 
     // 第 2 步。材料通过虚函数更新；步初直接使用积分点已有应力。
     point = integrationPoint(0);
@@ -508,12 +578,23 @@ void C3D8R::getIntForce(const Step& step, TimeControl* clock) const {
     // 第 3 步。计算应力内力、沙漏力与体积黏性，装配后提交积分点状态。
     loads = stressLoads(*state, cur);
     if (hourglassControl()) {
-        stiff = hourglassStiffness(ref, *mat);
-        addHourglassLoads(refCoords, curCoords, ref, stiff, loads);
+        if (incrementalModes()) {
+            // 当前构形的沙漏形向量同时用于速度投影和力回装，消除线性场与刚体速度。
+            stiff = hourglassStiffness(cur, *mat);
+            addHourglassLoads(curCoords, velocity, cur, stiff * kin.dt, kin, loads);
+        } else {
+            stiff = hourglassStiffness(ref, *mat);
+            addHourglassLoads(refCoords, curCoords, ref, stiff, kin, loads);
+        }
     }
-    trace = volumeRate(mid, velocity);
-    density = mat->density() * ref.volume / mid.volume;
-    damping = viscousStress(step.bulkViscosity(), *mat, mid, density, trace);
+    // 体积黏性与应变率使用同一构形。密度、传播长度和散度必须同时切换。
+    const Geometry& rateGeom = kin.endGrad ? cur : mid;
+    trace = volumeRate(rateGeom, velocity);
+    density = refDensity(*mat,ref) * ref.volume / rateGeom.volume;
+    damping = viscousStress(step.bulkViscosity(), *mat, rateGeom, density, trace);
+    // 每个分析步的零时长力评估用物理密度。实际推进时再按质量倍率修正体积黏性。
+    // 零时长不改变已继承的应力和温度，动力学方程仍使用已缩放的节点质量。
+    if (kin.dt>0.) damping *= std::sqrt(massScale());
     assembleNodalLoads(loads, cur, damping);
     if (trial) {
         point->commitTrial(*trial);

@@ -19,6 +19,7 @@ struct MaterialDefinition {
     enum class HyperelasticModel { Generic, Hencky, NeoHookean, MooneyRivlin, Ogden };
 
     std::string name;
+    HeatProps heat;
     std::optional<double> density;
     std::optional<std::array<double, 2>> elastic; // Young's modulus and Poisson ratio
     bool plastic = false;

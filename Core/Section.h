@@ -49,6 +49,7 @@ public:
     virtual const std::string& materialName() const = 0;
 
     // ---- 几何厚度：实体/梁截面默认 1.0，壳截面为总厚度 ----
+    virtual bool secondOrder() const { return true; } // 原有力学单元保持中点构形
     virtual double thickness() const { return 1.0; }
 
     // 厚度积分点数为 0 表示该截面不提供壳厚度积分。

@@ -1,4 +1,7 @@
 #include "SolverFactory.h"
+#include "SysWeld/SysWeldSolver.h"
+#include "EngineModle/FEMModel/FemModle.h"
+#include <stdexcept>
 
 #include "ExplicitDynamics/ExplicitSolver.h"
 #include "Static/StaticSolver.h"
@@ -13,9 +16,21 @@
 #include "Electromagnetic/ElectromagneticSolver.h"
 #include "Soils/SoilsSolver.h"
 #include "Visco/ViscoSolver.h"
-#include "SteadyStateDynamics/SteadyStateDynamicsSolver.h"
+#include "SysWeld/SteadyStateDynamicsSolver.h"
 
 namespace DGFEM {
+
+void bindSysWeldSolvers(FemModle& model) {
+    if (model.steps().empty())
+        throw std::invalid_argument("SysWeldSolver requires at least one coupled step");
+    for (const Step* step : model.steps()) {
+        if (step->type() != Step::Type::CoupledTemperatureDisplacement ||
+            !step->heat().explicitTD || !step->nlgeom())
+            throw std::invalid_argument("SysWeldSolver requires *DYNAMIC TEMPERATURE-DISPLACEMENT, EXPLICIT and NLGEOM=YES in step " + step->name());
+    }
+    for (Step* step : model.steps())
+        step->setSolver(std::make_unique<SysWeldSolver>());
+}
 
 std::unique_ptr<Solver> createSolver(Step::Type type) {
     switch (type) {

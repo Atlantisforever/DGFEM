@@ -48,7 +48,7 @@ public:
     void setOutputInterval(double interval) { outputInterval_ = interval; }
 
     // 按 dt 更新分析步内的半步时刻和整步时刻。
-    void updateTime();
+    void updateTime(double* carry = nullptr); // 可选的本步时间累加舍入补偿，每步从零开始
     void upCounter();
     // 当前步是否需要输出（按输出时间间隔判定）
     bool shouldOutput() const;

@@ -36,10 +36,31 @@ double readInterval(const std::string& raw) {
 
 } // namespace
 
-FieldOutputSchedule::FieldOutputSchedule(const Step& step) : duration_(step.timePeriod()) {
+FieldOutputSchedule::FieldOutputSchedule(const Step& step, const std::vector<Step*>& steps)
+    : duration_(step.timePeriod()) {
+    // 仅继承请求定义。每个分析步从零开始计数，不能延续前一步的 next。
+    const auto pos = std::find(steps.begin(),steps.end(),&step);
+    if (pos!=steps.end()) {
+        for (auto it=steps.begin(); it!=pos; ++it) merge(**it);
+    }
+    merge(step);
+}
+
+void FieldOutputSchedule::merge(const Step& step) {
+    // OP 只作用于前序步的规则。同一步内不同区域、频率的请求可以并存。
+    auto prior = rules_.size();
     for (const OutputRequest& req : step.outputRequests()) {
-        if (req.mode != "FIELD") continue;
+        if (req.mode!="FIELD" && req.mode!="HISTORY") continue;
         const auto& opts = req.options;
+        const auto opt = opts.find("OP");
+        const auto op = opt==opts.end() ? "NEW" : Reader_KeyFile::toUpper(Reader_KeyFile::trim(opt->second));
+        if (op=="NEW") {
+            rules_.erase(rules_.begin(),rules_.begin()+prior);
+            prior = 0;
+        } else if (op!="ADD" && op!="REPLACE") {
+            throw std::runtime_error("*OUTPUT: expected OP=NEW, ADD or REPLACE");
+        }
+        if (req.mode!="FIELD") continue;
         const auto count = opts.find("NUMBER INTERVAL");
         const auto period = opts.find("TIME INTERVAL");
         auto freq = opts.find("FREQUENCY");
@@ -59,6 +80,7 @@ FieldOutputSchedule::FieldOutputSchedule(const Step& step) : duration_(step.time
         } else {
             const int n = count == opts.end() ? 20 : readCount("NUMBER INTERVAL", count->second);
             if (n == 0) continue;
+            rule.count = n;
             rule.interval = duration_ / n;
         }
         const auto marks = opts.find("TIME MARKS");
@@ -72,6 +94,16 @@ FieldOutputSchedule::FieldOutputSchedule(const Step& step) : duration_(step.time
             if (rule.interval <= 0.0 || duration_ - rule.interval == duration_)
                 throw std::runtime_error("*OUTPUT, FIELD: interval is too small for the step duration");
             rule.next = std::min(rule.interval, duration_);
+        }
+        if (op=="REPLACE") {
+            // 相同输出节奏才替换。步内间隔数与绝对时间间隔属于不同类型。
+            for (auto i=prior; i>0; --i) {
+                const auto& old = rules_[i-1];
+                if (old.count!=rule.count || old.frequency!=rule.frequency ||
+                    old.interval!=rule.interval) continue;
+                rules_.erase(rules_.begin()+(i-1));
+                --prior;
+            }
         }
         rules_.push_back(rule);
     }
@@ -87,15 +119,19 @@ std::vector<const OutputRequest*> FieldOutputSchedule::initial() const {
 std::vector<const OutputRequest*> FieldOutputSchedule::advance(const TimeControl& clock, bool finished) {
     std::vector<const OutputRequest*> due;
     const double time = clock.currentTime();
+    // 例如 3×0.2 与第 6000 个 0.0001 增量可能相差一个浮点末位。
+    // 只对普通中间帧容许舍入误差，精确时间标记和步末仍须实际到达。
+    const double tolTime = 4.0 * std::numeric_limits<double>::epsilon() * time;
     for (Rule& rule : rules_) {
+        const double check = !rule.exact && rule.next < duration_ ? time + tolTime : time;
         if (rule.frequency > 0) {
             if (finished || clock.stepCount() % rule.frequency == 0) due.push_back(rule.request);
-        } else if (finished || time >= rule.next) {
+        } else if (finished || check >= rule.next) {
             due.push_back(rule.request);
             // 时间由步初原点算起；跨过几个间隔也只写当前实际状态。
-            double mark = std::floor(time / rule.interval) + 1.0;
+            double mark = std::floor(check / rule.interval) + 1.0;
             double next = mark * rule.interval;
-            if (next <= time) next = (mark + 1.0) * rule.interval;
+            if (next <= check) next = (mark + 1.0) * rule.interval;
             const double tol = 4.0 * std::numeric_limits<double>::epsilon() * duration_;
             if (duration_ - next <= tol) next = duration_;
             rule.next = std::min(next, duration_);

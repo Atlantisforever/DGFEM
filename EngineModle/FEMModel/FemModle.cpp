@@ -86,6 +86,15 @@ FemModle::~FemModle() {
 
 // ---------------- 流程 ----------------
 bool FemModle::loadFromInp(const std::string& path) {
+    Abaqus_Reader reader;
+    if (!loadModel(path, reader)) return false;
+    if (!reader.unknownKeywords().empty())
+        std::cout << "[FemModle] " << reader.unknownKeywords().size()
+                  << " unsupported keyword block(s) kept (see warnings)\n";
+    return true;
+}
+
+bool FemModle::loadModel(const std::string& path, Reader& reader) {
     massReady_ = false;
     std::error_code pathError;
     std::filesystem::path inputPath = std::filesystem::absolute(path, pathError);
@@ -93,11 +102,7 @@ bool FemModle::loadFromInp(const std::string& path) {
         std::cerr << "[FemModle] cannot resolve input path '" << path << "': " << pathError.message() << "\n";
         return false;
     }
-    Abaqus_Reader reader;
     if (!reader.read(path, *this)) return false;
-    if (!reader.unknownKeywords().empty())
-        std::cout << "[FemModle] " << reader.unknownKeywords().size()
-                  << " unsupported keyword block(s) kept (see warnings)\n";
     if (name_.empty()) {
         const std::string stem = inputPath.stem().string();
         if (!stem.empty()) setName(stem);
@@ -113,7 +118,9 @@ bool FemModle::loadFromInp(const std::string& path) {
     try {
         finalizeElements();
         checkAdapt();
-    } catch (const std::runtime_error& error) {
+        // P46 阶段 A：显式热力模型在输出初始摘要之前完成输入检查。
+        if (hasHeatStep()) prepareInput();
+    } catch (const std::exception& error) {
         std::cerr << "[Assembly] ERROR: " << error.what() << '\n';
         return false;
     }
@@ -160,7 +167,153 @@ void FemModle::buildDemoPlate(int nx, int ny, double lx, double ly) {
     finalizeElements();
 }
 
+bool FemModle::hasHeatStep() const {
+    for (const Step* step : steps_)
+        if (step->heat().explicitTD) return true;
+    return false;
+}
+
+// 在装配已完成、自由度尚未建立时绑定。先验证全部归属，再发布回程指针。
+void FemModle::bindRigid() {
+    std::vector<std::unique_ptr<RigidBody>> bodies;
+    std::unordered_set<const Node*> used;
+    std::unordered_set<const Element*> owned;
+    for (const auto& item : interactions_) {
+        auto body = item->makeRigid(*this);
+        if (!body) continue;
+        if (!used.insert(&body->reference()).second)
+            throw std::invalid_argument("rigid body requires one unique reference node");
+        for (const Element* el : body->elements()) {
+            if (!owned.insert(el).second) throw std::invalid_argument("overlapping rigid elements");
+        }
+        for (const Node* nd : body->nodes()) {
+            if (!used.insert(nd).second) throw std::invalid_argument("overlapping rigid nodes");
+        }
+        bodies.push_back(std::move(body));
+    }
+    for (const Node* nd : used) {
+        for (const Element* el : nd->elements()) {
+            if (el->meshActive() && !owned.count(el))
+                throw std::invalid_argument("shared deformable/rigid nodes require a separate coupling");
+        }
+    }
+    bodies_.swap(bodies);
+    for (const auto& body : bodies_) {
+        body->reference().rigid_ = body.get();
+        body->reference().isRef_ = true;
+        for (Node* nd : body->nodes()) nd->rigid_ = body.get();
+        for (const Element* el : body->elements()) elemById(el->globalElementId()).rigid_ = body.get();
+    }
+}
+
+void FemModle::prepareInput() {
+    buildDofManager();
+    heatSlots_.clear();
+    for (Node* node : nodes_) {
+        if (node->solveDof(Node::kDofTemperature)>0)
+            heatSlots_.push_back({node->getId()});
+    }
+    // 初温按集合的实例归属展开，不能把不同实例的同号节点合并。
+    for (const auto& item : initTemp_) {
+        const auto targets = resolveNodeTarget(item.first);
+        if (targets.empty()) throw std::runtime_error("empty temperature target: " + item.first);
+        for (const Node* target : targets) {
+            Node* node = findNode(target->getId());
+            if (node->solveDof(Node::kDofTemperature)>0)
+                node->setInitTemp(item.second);
+        }
+    }
+    if (!hasHeatStep()) return;
+    // 仅展开表面、刚体和集合引用。此处不能调用 bindContact 或装配接触力。
+    std::unordered_set<std::string> props;
+    std::unordered_set<std::string> controls;
+    for (const auto& block : dataBlocks_) {
+        const auto* ctrl = dynamic_cast<const ControlBlock*>(block.get());
+        if (ctrl && ctrl->keyword()=="INITIAL CONDITIONS" &&
+            Abaqus_Reader::labelKey(ctrl->options.at("TYPE"))=="VELOCITY") {
+            for (const auto& line : ctrl->data()) {
+                const auto cols = Abaqus_Reader::splitComma(line);
+                const auto targets = resolveNodeTarget(cols.at(0));
+                const int comp = std::stoi(cols.at(1))-1;
+                double speed;
+                if (targets.empty() || !Abaqus_Reader::parseDouble(cols.at(2),speed))
+                    throw std::invalid_argument("invalid initial velocity");
+                for (const Node* nd : targets) {
+                    if (nd->solveDof(comp)<=0) throw std::invalid_argument("inactive initial velocity DOF");
+                    findNode(nd->getId())->setDofVel(comp,speed);
+                }
+            }
+        }
+        if (ctrl && ctrl->keyword()=="SECTION CONTROLS")
+            controls.insert(Abaqus_Reader::labelKey(ctrl->options.at("NAME")));
+    }
+    for (const auto& inter : interactions_)
+        if (inter->keyword()=="SURFACE INTERACTION")
+            props.insert(Abaqus_Reader::labelKey(inter->name()));
+    for (const auto& inter : interactions_) {
+        if (inter->keyword()!="CONTACT PAIR") continue;
+        if (inter->data().empty()) throw std::runtime_error("empty contact pair");
+        const auto prop = inter->option("INTERACTION");
+        if (!prop.empty() && !props.count(Abaqus_Reader::labelKey(prop)))
+            throw std::runtime_error("unknown interaction " + prop);
+        const int index = inter->stepIndex();
+        const Step* scope = index<0 ? nullptr : steps_.at(index);
+        for (const auto& line : inter->data()) {
+            const auto cols = Abaqus_Reader::splitComma(line);
+            if (cols.size()<2) throw std::runtime_error("missing contact surfaces");
+            loadFaces(cols[0],scope);
+            loadFaces(cols[1],scope);
+        }
+    }
+    for (const Step* step : steps_)
+        for (const auto& film : step->heat().films) loadFaces(film.surface,step);
+    if (heatSlots_.empty()) throw std::runtime_error("no active temperature degrees of freedom");
+    for (const Element* elem : elementPtrs_) {
+        if (!elem->hasHeat()) continue;
+        const auto* sec = elem->section();
+        const auto* solid = dynamic_cast<const SolidSection*>(sec);
+        if (solid && !solid->control().empty() && !controls.count(Abaqus_Reader::labelKey(solid->control())))
+            throw std::runtime_error("unknown section control " + solid->control());
+        if (!sec || !sec->material())
+            throw std::runtime_error("unbound thermal section/material: " + elem->part()->name());
+    }
+}
+
 void FemModle::run() {
+    if (std::any_of(steps_.begin(), steps_.end(), [](const Step* s) { return s->heat().weldSource.has_value(); }))
+        bindSysWeldSolvers(*this);
+    contact_.clear();
+    // 启动前检查整个分析，避免在中途才发现尚未实现的焊接工艺。
+    if (!hasHeatStep()) {
+        for (const auto* st : steps_)
+            if (st->heat().filmNew) throw std::runtime_error("SFILM requires a thermal step");
+        for (const auto& item : interactions_)
+            if (item->keyword()=="RIGID BODY")
+                throw std::runtime_error("rigid body dynamics currently requires a coupled explicit step");
+    }
+    if (hasHeatStep()) {
+        for (const auto& item : interactions_) {
+            const auto& key = item->keyword();
+            if (key!="RIGID BODY" && key!="SURFACE" && key!="CONTACT PAIR" &&
+                key!="SURFACE INTERACTION" && key!="SURFACE BEHAVIOR" && key!="FRICTION" &&
+                key!="CONTACT OUTPUT" && key!="CONTACT DAMPING" && key!="GAP HEAT GENERATION")
+                throw std::runtime_error("unsupported coupled interaction: "+item->keyword());
+        }
+        if (!adaptCfg_.empty()) throw std::runtime_error("thermal AMR is not supported");
+        for (const auto& rule : massScalings_)
+            if (!rule->variable()) throw std::runtime_error("fixed mass scaling is not supported for coupled solids");
+        for (const Step* st : steps_) {
+            if (!st->heat().explicitTD || !st->nlgeom())
+                throw std::runtime_error("expected explicit NLGEOM thermal steps");
+        }
+        for (const auto* el : elementPtrs_) {
+            if (!el->meshActive()) continue;
+            if (!el->hasHeat() || !el->section() || !el->section()->material() ||
+                !el->section()->material()->thermalSolid())
+                throw std::runtime_error("coupled solver requires supported thermomechanical solids");
+        }
+    }
+
     // 同一实例跨 Step 复用邻接与细化树。
     for (const auto& cfg : adaptCfg_) {
         if (!cfg.enabled) continue;
@@ -168,6 +321,7 @@ void FemModle::run() {
         if (!part->edgeReady()) initAdapt(*part);
     }
     buildDofManager();
+    scale_.reset(*this);
     stepEnergy_ = {};
     output_.beginAnalysis();
 
@@ -302,6 +456,7 @@ void FemModle::writeAdapt(const std::filesystem::path& path) const {
 }
 
 const DofManager& FemModle::buildDofManager() {
+    if (hasHeatStep() && bodies_.empty()) bindRigid();
     stepBCs_.clear();
     bcStep_ = nullptr;
     loadStep_ = nullptr;
@@ -346,7 +501,8 @@ void FemModle::setMeshActive(Element& elem, bool active) {
 void FemModle::checkMass() const {
     // 质量组装依赖已建立的自由度布局。
     if (!dofManager_.ready()) throw std::runtime_error("mass assembly requires a DOF layout");
-    // 显式力学质量组装仅处理平动和转动分量，遇到温度等非力学分量即报错。
+    // 温度有独立的热容量，绝不计入力学质量。
+    const bool heat = hasHeatStep();
     const std::size_t nDof = dofManager_.numDofs();
     for (std::size_t i = 0; i < nDof; ++i) {
         int eq;   // 全局方程号，从 1 开始
@@ -356,6 +512,7 @@ void FemModle::checkMass() const {
         eq = static_cast<int>(i + 1);
         dof = dofManager_.activeDof(eq);
         comp = dof->component;
+        if (heat && comp==Node::kDofTemperature) continue;
         if (comp >= Node::kNDof) {
             throw std::runtime_error("explicit mechanics received a non-mechanical DOF");
         }
@@ -379,29 +536,31 @@ void FemModle::addMass(const Element& elem, std::vector<Node::Mass>& mass,
 
     for (std::size_t i = 0; i < nTerm; ++i) {
         const auto& entry = layout.entries[i];
+        if (entry.component==Node::kDofTemperature && terms[i]==0.) continue;
         const Node* node = elem.node(static_cast<int>(entry.nodeIndex));
         const int id = node->getId();
         if (slots) {
             const auto dst = slots->find(id);
             if (dst == slots->end()) continue;
-            node->sumMass(mass[dst->second], entry.component, terms[i]);
+            node->sumMass(mass[dst->second], entry.component, terms[i]*elem.massScale());
         } else {
             const auto dst = globalToLocalId_.at(id);
-            node->sumMass(mass[static_cast<std::size_t>(dst)], entry.component, terms[i]);
+            node->sumMass(mass[static_cast<std::size_t>(dst)], entry.component, terms[i]*elem.massScale());
         }
     }
 }
 
-void FemModle::assembleMass() {
+void FemModle::assembleMass(bool initRigid) {
     checkMass();
     const std::size_t nNodes = nodes_.size();
     // 在缓冲区装配，全部单元成功后才替换正式质量。
     std::vector<Node::Mass> mass(nNodes);
     for (const Part* part : parts_) {
         for (const Element* elem : part->elements()) {
-            if (elem->meshActive()) addMass(*elem, mass);
+            if (elem->meshActive() && !elem->rigid()) addMass(*elem, mass);
         }
     }
+    if (initRigid) for (const auto& body : bodies_) body->initMass(dofManager_);
     for (std::size_t i = 0; i < nNodes; ++i) nodes_[i]->swapMass(mass[i]);
     massReady_ = true;
 }
@@ -414,7 +573,7 @@ void FemModle::updateMass(const std::vector<const Element*>& changed) {
     for (const Step* step : steps_) {
         if (!step->massScalings().empty()) scaled = true;
     }
-    if (!massReady_ || scaled) {
+    if (!massReady_ || scaled || !bodies_.empty()) {
         assembleMass();
         return;
     }
@@ -454,6 +613,13 @@ void FemModle::updateMass(const std::vector<const Element*>& changed) {
 }
 
 const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
+    const Element* crit = assembleForces(step,clock);
+    if (!crit) throw std::runtime_error("no mechanical critical element");
+    acceptContact();
+    return *crit;
+}
+
+const Element* FemModle::assembleForces(const Step& step, TimeControl* clock) {
     if (!clock) throw std::runtime_error("force assembly requires a time controller");
     if (!dofManager_.ready()) throw std::runtime_error("force assembly requires a DOF layout");
     // 每次装配前清零节点内力、外力和阻尼力。
@@ -468,12 +634,13 @@ const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
     // 按计算 Part 遍历单元。
     for (Part* part : parts_) {
         for (Element* element : part->elements()) {
-            if (!element->meshActive()) continue;
+            if (!element->meshActive() || element->rigid()) continue;
             double elemDt = 0.; // 单元返回补偿前的步长，供全模型统计
             const double target = element->getTimeInc(step, *clock, &elemDt);
             if (!std::isfinite(elemDt) || elemDt <= 0. || !std::isfinite(target) || target <= 0.)
                 throw std::runtime_error("invalid time increment for global element " +
                                          std::to_string(element->globalElementId()));
+            element->elemDt_ = target;
             rawDt = std::min(rawDt, elemDt);
             if (target < critDt) {
                 critDt = target;
@@ -483,16 +650,28 @@ const Element& FemModle::getForce(const Step& step, TimeControl* clock) {
         }
     }
 
-    if (!critElem) throw std::runtime_error("no active element supplied a time increment");
+    // 全刚体热模型没有弹性波限制，交由热稳定上限与用户步长控制。
+    if (!critElem && bodies_.empty()) throw std::runtime_error("no active element supplied a time increment");
 
     // 接触和单元刚度共同限制稳定增量。保留原单元作为单元侧的控制者。
+    const double mechDt = critDt;
+    double contDt = 0.;
     if (contact_.active()) {
-        const double freq2 = contact_.assemble();
-        critDt /= std::sqrt(1. + .25*freq2*critDt*critDt);
-        rawDt /= std::sqrt(1. + .25*freq2*rawDt*rawDt);
+        const double dt = clock->currentTime()>0. ? clock->usedDt() : 0.;
+        const auto* bulk = step.bulkViscosity();
+        const double visc = bulk ? bulk->linear() : BulkViscosity{}.linear();
+        const double freq2 = contact_.assemble(dt,visc);
+        if (freq2>0.) {
+            // 用频率合成，兼容仅有刚体时无限大的机械步长。
+            const double freq = .5*std::sqrt(freq2);
+            contDt = 1./freq;
+            critDt = 1./std::hypot(1./critDt,freq);
+            rawDt = 1./std::hypot(1./rawDt,freq);
+        }
     }
+    scale_.limits(mechDt,contDt);
     clock->setDt(critDt, rawDt);
-    return *critElem;
+    return critElem;
 }
 
 void FemModle::getExtForce(const Step& step, TimeControl* clock) {
@@ -608,6 +787,10 @@ void FemModle::bindExtLoads(const Step& step) {
                 for (const Node* node : targets) {
                     if (!node->meshActive()) continue;
                     const int eq = node->solveDof(Node::dofIndexFromAbaqusNumber(dof));
+                    if (node->rigid() && !node->rigidRef() && dof<=Node::kNDofTrans) {
+                        load.nodes.push_back(findNode(node->getId()));
+                        continue;
+                    }
                     if (eq < 1) throw std::runtime_error("inactive CLOAD DOF on '" + raw.target() + "'");
                     load.nodes.push_back(dofManager_.activeDof(eq)->node);
                 }
@@ -655,6 +838,7 @@ void FemModle::calcAccel() {
     for (std::size_t i = 0; i < accel.size(); ++i) {
         if (nodeBC(i)) continue;
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (dof.component==Node::kDofTemperature || dof.node->rigid()) continue;
         dof.node->setDofAccel(dof.component, accel[i]);
     }
 }
@@ -664,7 +848,7 @@ void FemModle::calcTrialAccel(Vector& accel) const {
         throw std::runtime_error("acceleration requires a DOF layout");
     accel.assign(dofManager_.numDofs(), 0.0);
     for (const Node* node : nodes_) {
-        if (!node->meshActive()) continue;
+        if (!node->meshActive() || node->rigid()) continue;
         for (int comp = 0; comp < Node::kNDof; ++comp) {
             const int eq = node->solveDof(comp);
             if (eq <= 0) continue;
@@ -674,6 +858,26 @@ void FemModle::calcTrialAccel(Vector& accel) const {
             accel[index] = node->forceAccel(comp);
         }
     }
+}
+
+bool FemModle::useDrive(const Node& node) const {
+    return node.rigidRef() || (bcStep_ && bcStep_->heat().explicitTD);
+}
+
+// 位移幅值在直线段内直接取斜率，避免大转角、小时间步下二次差分放大舍入误差。
+std::optional<double> FemModle::driveRate(const BoundaryCondition& bc, double start,
+                                          double end, const TimeControl& clock) {
+    if (bc.isVelocity()) return std::nullopt;
+    if (bc.amplitudeName().empty()) return 0.;
+    const auto* amp = findAmplitude(bc.amplitudeName());
+    if (!amp) throw std::runtime_error("unknown amplitude "+bc.amplitudeName());
+    if (amp->timeMode()==Amplitude::TimeMode::TotalTime) {
+        start += clock.stepStart();
+        end += clock.stepStart();
+    } else if (heldTime_.count(&bc)) return 0.;
+    const auto rate = amp->linearRate(start,end);
+    if (!rate || amp->valueMode()==Amplitude::ValueMode::Absolute) return rate;
+    return *rate*bc.value();
 }
 
 void FemModle::initAccelBC(const TimeControl* clock) {
@@ -688,9 +892,20 @@ void FemModle::initAccelBC(const TimeControl* clock) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (dof.component==Node::kDofTemperature) continue;
         Node& node = *dof.node;
         const int comp = dof.component;
-        const double halfVel = halfBCVel(*bc, node.dof(comp), halfDt, dt, dt, *clock);
+        if (useDrive(node)) {
+            const auto rate = driveRate(*bc,0.,dt,*clock);
+            if (rate) {
+                node.setDofVel(comp,*rate);
+                node.setDofVelHalf(comp,*rate);
+                node.setDofAccel(comp,0.);
+                continue;
+            }
+        }
+        const double start = useDrive(node) && !bc->isVelocity() ? bcValue(*bc,0.,*clock) : node.dof(comp);
+        const double halfVel = halfBCVel(*bc, start, halfDt, dt, dt, *clock);
         // 反解 Box 6.1 的第一半步速度更新，保留步初速度 v^0。
         const double accel = Node::accelFromVel(node.dofVel(comp), halfVel, halfDt);
         if (!std::isfinite(accel)) throw std::runtime_error("non-finite initial boundary acceleration");
@@ -709,7 +924,7 @@ void FemModle::updataHalfVel(const TimeControl* clock) {
     }
     for (Node* node : nodes_) {
         if (!node->meshActive()) continue;
-        if (!node->hanging()) node->updateHalfVel(halfDt);
+        if (!node->hanging() && (!node->rigid() || node->rigidRef())) node->updateHalfVel(halfDt);
     }
 }
 
@@ -729,8 +944,18 @@ void FemModle::applyHalfVBC(const TimeControl* clock, const Step& step) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (dof.component==Node::kDofTemperature) continue;
         const int comp = dof.component;
-        const double disp = dof.node->dof(comp);
+        // 新步的幅值可从零开始。只施加本增量内的变化，避免强制回到零位。
+        if (useDrive(*dof.node)) {
+            const auto rate = driveRate(*bc,endTime-dt,endTime,*clock);
+            if (rate) {
+                dof.node->setHalfVel(comp,*rate);
+                continue;
+            }
+        }
+        const double disp = useDrive(*dof.node) && !bc->isVelocity()
+            ? bcValue(*bc,endTime-dt,*clock) : dof.node->dof(comp);
         const double vel = halfBCVel(*bc, disp, midTime, endTime, dt, *clock);
         dof.node->setHalfVel(comp, vel);
     }
@@ -764,8 +989,9 @@ void FemModle::updataDisp(const TimeControl* clock) {
     const bool nlgeom = bcStep_ && bcStep_->nlgeom();
     for (Node* node : nodes_) {
         if (!node->meshActive()) continue;
-        if (!node->hanging()) node->updateDisp(dt, nlgeom);
+        if (!node->hanging() && (!node->rigid() || node->rigidRef())) node->updateDisp(dt, nlgeom);
     }
+    for (const auto& body : bodies_) body->move(dt);
     if (adapt_) adapt_->motion(*this,true);
 }
 
@@ -780,6 +1006,7 @@ void FemModle::applyAccelBC(const TimeControl* clock) {
         const BoundaryCondition* bc = stepBCs_[i];
         if (!bc) continue;
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (dof.component==Node::kDofTemperature) continue;
         Node& node = *dof.node;
         const int comp = dof.component;
         const double endVel = fullBCVel(*bc, node, comp, *clock);
@@ -798,6 +1025,7 @@ void FemModle::updataVel(const TimeControl* clock) {
     const double halfDt = clock->halfDt();
     for (std::size_t i = 0; i < dofManager_.numDofs(); ++i) {
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (dof.component==Node::kDofTemperature) continue;
         Node& node = *dof.node;
         const int comp = dof.component;
         const BoundaryCondition* bc = nodeBC(i);
@@ -816,13 +1044,18 @@ void FemModle::updataVel(const TimeControl* clock) {
 
 double FemModle::fullBCVel(const BoundaryCondition& bc, const Node& node, int comp,
                           const TimeControl& clock) {
+    if (useDrive(node)) {
+        const double t = clock.currentTime();
+        const auto rate = driveRate(bc,t-clock.usedDt(),t,clock);
+        if (rate) return *rate;
+    }
     double mid = 0.0;
     double end = 0.0;
     if (bc.isVelocity()) {
         end = bcValue(bc, clock.currentTime(), clock);
     } else {
         mid = bcValue(bc, clock.halfTime(), clock);
-        end = node.dof(comp);
+        end = useDrive(node) ? bcValue(bc,clock.currentTime(),clock) : node.dof(comp);
     }
     return bc.fullVel(mid, end, node.dofVelHalf(comp), clock.usedDt());
 }
@@ -904,19 +1137,23 @@ ModelEnergy FemModle::checkEnergy() {
 }
 
 std::vector<const BoundaryCondition*> FemModle::nodeBCs(const Step& step) const {
-    // 模型约束先登记，本步约束随后覆盖同一自由度。
+    // 每次绑定从最近一次 OP=NEW 开始，后续定义仅覆盖目标节点的相应分量。
     if (!dofManager_.ready()) throw std::runtime_error("boundary binding requires a DOF layout");
     std::vector<const BoundaryCondition*> bcs(dofManager_.numDofs());
     const auto bind = [&](const std::vector<std::unique_ptr<BoundaryCondition>>& conditions,
                           const Step* scope) {
         for (const std::unique_ptr<BoundaryCondition>& bc : conditions) {
-            if (bc->firstDof() < 1 || bc->lastDof() > Node::kNDof || bc->firstDof() > bc->lastDof())
+            const bool temp = step.heat().explicitTD && bc->firstDof()==11 && bc->lastDof()==11;
+            if (temp && bc->isVelocity()) throw std::runtime_error("invalid velocity BC on temperature");
+            if (!temp && (bc->firstDof() < 1 || bc->lastDof() > Node::kNDof || bc->firstDof() > bc->lastDof()))
                 throw std::runtime_error("unsupported boundary on '" + bc->target() + "'");
             bool assigned = false;
             bool active = false;
             const auto targets = resolveNodeTarget(bc->target(), scope);
             for (const Node* node : targets) {
                 if (!node->meshActive()) continue;
+                if (!temp && node->rigid() && !node->rigidRef())
+                    throw std::invalid_argument("apply mechanical boundaries at the rigid reference node");
                 active = true;
                 for (int dof = bc->firstDof(); dof <= bc->lastDof(); ++dof) {
                     const int eq = node->solveDof(Node::dofIndexFromAbaqusNumber(dof));
@@ -929,8 +1166,18 @@ std::vector<const BoundaryCondition*> FemModle::nodeBCs(const Step& step) const 
                 throw std::runtime_error("boundary target has no active DOF: '" + bc->target() + "'");
         }
     };
-    if (!step.resetBC()) bind(boundaryConditions(), nullptr);
-    bind(step.boundaryConditions(), &step);
+    const auto pos = std::find(steps_.begin(), steps_.end(), &step);
+    if (pos == steps_.end()) {
+        // 独立构造的分析步没有模型内的前序步。
+        if (!step.resetBC()) bind(boundaryConditions(), nullptr);
+        bind(step.boundaryConditions(), &step);
+    } else {
+        auto first = pos;
+        while (first != steps_.begin() && !(*first)->resetBC()) --first;
+        if (!(*first)->resetBC()) bind(boundaryConditions(), nullptr);
+        for (auto it = first; it != pos + 1; ++it)
+            bind((*it)->boundaryConditions(), *it);
+    }
     // 只为外边中点延续同一条边界条件。原始测点集合、集中力不扩展。
     if (adapt_) {
         for (const Node* n : nodes_) {
@@ -963,6 +1210,15 @@ double FemModle::bcValue(const BoundaryCondition& bc, double time, const TimeCon
     const Amplitude* amp = findAmplitude(bc.amplitudeName());
     if (!amp) throw std::runtime_error("unknown amplitude '" + bc.amplitudeName() + "'");
     if (amp->timeMode() == Amplitude::TimeMode::TotalTime) time += clock.stepStart();
+    else {
+        const auto held = heldTime_.find(&bc);
+        if (held != heldTime_.end()) {
+            // 显式温度边界进入后续步时不重放步时间幅值，恢复输入基值。
+            // 总时间幅值在上方按连续的分析时间计算。
+            if (bc.firstDof()==11 && bc.lastDof()==11) return bc.value();
+            time = held->second;
+        }
+    }
     const double value = amp->evaluate(time);
     if (amp->valueMode() == Amplitude::ValueMode::Absolute) return value;
     return bc.value() * value;
@@ -970,6 +1226,7 @@ double FemModle::bcValue(const BoundaryCondition& bc, double time, const TimeCon
 
 void FemModle::initModelState(const Step& step) {
     bindContact(step);
+    if (step.heat().explicitTD) bindFilms(step);
     stepBCs_.clear();
     bcStep_ = nullptr;
     const TimeControl* clock = step.timeControl();
@@ -977,9 +1234,16 @@ void FemModle::initModelState(const Step& step) {
         throw std::runtime_error("initial boundary conditions require a clock at the start of the step");
     }
     std::vector<const BoundaryCondition*> bcs = nodeBCs(step);
+    heldTime_.clear();
+    for (const Step* prev : steps_) {
+        if (prev == &step) break;
+        for (const auto& bc : prev->boundaryConditions())
+            if (!bc->amplitudeName().empty()) heldTime_.emplace(bc.get(), prev->timePeriod());
+    }
     std::vector<double> vel(bcs.size());
     for (std::size_t i = 0; i < vel.size(); ++i) {
         const DofManager::NodeDof& dof = *dofManager_.activeDof(static_cast<int>(i + 1));
+        if (step.heat().explicitTD && dof.component==Node::kDofTemperature) continue;
         if (dof.component >= Node::kNDof)
             throw std::runtime_error("explicit mechanics received a non-mechanical DOF");
         const double disp = dof.node->dof(dof.component);
@@ -988,6 +1252,10 @@ void FemModle::initModelState(const Step& step) {
             const double prescribed = bcValue(*bc, clock->currentTime(), *clock);
             if (bc->isVelocity()) {
                 vel[i] = prescribed;
+            } else if (dof.node->rigidRef() || step.heat().explicitTD) {
+                // 继承的 TOTAL TIME 幅值继续运行，STEP TIME 幅值保持不动。
+                const auto rate = driveRate(*bc,0.,0.,*clock);
+                if (rate) vel[i] = *rate;
             } else {
                 const double scale = std::max({1.0, std::abs(disp), std::abs(prescribed)});
                 if (!std::isfinite(prescribed) ||
@@ -1007,6 +1275,9 @@ void FemModle::initModelState(const Step& step) {
     }
     stepBCs_ = std::move(bcs);
     bcStep_ = &step;
+    if (step.heat().explicitTD && clock->stepStart()>0.) {
+        for (const auto& body : bodies_) body->syncSpeed();
+    }
     if (adapt_) {
         adapt_->motion(*this,false);
         adapt_->motion(*this,true);
@@ -1038,6 +1309,7 @@ double FemModle::calcKinetic(const std::vector<double>* vel) const {
             for (int i=0; i<6; ++i) energy += .5*n->dofMass(i)*n->vel(i)*n->vel(i);
         }
     }
+    for (const auto& body : bodies_) energy += body->kinetic(vel);
     if (!std::isfinite(energy)) throw std::runtime_error("non-finite kinetic energy");
     return energy;
 }
@@ -1952,6 +2224,25 @@ void FemModle::summary(std::ostream& os) const {
     std::size_t asmNodes = 0;
     for (const Node* n : nodes_)
         if (n && (!n->part() || n->part() == assembly().geometryPart())) ++asmNodes;
+    if (dofManager_.ready()) {
+        os << "[DOFs before constraints] " << dofManager_.numDofs()
+           << "  temperature=" << heatSlots_.size() << "\n";
+        if (!heatSlots_.empty()) {
+            double low = std::numeric_limits<double>::infinity();
+            double high = -low;
+            for (const auto& slot : heatSlots_) {
+                const double temp = findNode(slot.nodeId)->dof(Node::kDofTemperature);
+                low = std::min(low,temp);
+                high = std::max(high,temp);
+            }
+            os << "[Initial temperature range] " << low << " .. " << high << "\n";
+        }
+        for (const auto& item : initTemp_)
+            os << "   initial temperature " << item.first << " = " << item.second << "\n";
+    }
+    if (hasHeatStep())
+        os << "[Thermal] Conducting rigid bodies: " << bodies_.size()
+           << ". Frictional heating, surface film and variable mass scaling available.\n";
     os << "[Assembly Nodes] " << asmNodes;
     os << "\n";
     os << "[Elements]   " << elementPtrs_.size() << "\n";
@@ -2076,6 +2367,18 @@ void FemModle::summary(std::ostream& os) const {
     for (auto& kv : materials_) {
         const Material* m = kv.second.get();
         os << "   - " << m->name() << " : " << m->kind() << ", density = " << m->density() << "\n";
+        const auto& h = m->heat();
+        if (!h.cp.empty() || !h.cond.empty() || !h.elastic.empty() || !h.rho.empty())
+            os << "     table rows: density=" << h.rho.size() << " elastic=" << h.elastic.size()
+               << " conductivity=" << h.cond.size() << " specific heat=" << h.cp.size()
+               << " expansion=" << h.alpha.size() << "\n";
+        if (h.hardJC) {
+            os << "     Johnson-Cook A B n m Tm Tref:";
+            for (double v : *h.hardJC) os << ' ' << v;
+            os << "  heat fraction=" << h.inelasticHeatFraction.value_or(0.);
+            if (h.rateJC) os << "  C=" << (*h.rateJC)[0] << " rate0=" << (*h.rateJC)[1];
+            os << "\n";
+        }
         if (const ElasticMaterial* em = dynamic_cast<const ElasticMaterial*>(m))
             os << "     E = " << em->young() << ", nu = " << em->poisson() << "\n";
         if (const FluidMaterial* fm = dynamic_cast<const FluidMaterial*>(m)) {
@@ -2090,6 +2393,8 @@ void FemModle::summary(std::ostream& os) const {
     for (const Section* s : modelSecs) {
         os << "   - " << s->kind() << "  elset='" << s->elsetName() << "'";
         if (!s->materialName().empty()) os << "  material=" << s->materialName();
+        const auto* solid = dynamic_cast<const SolidSection*>(s);
+        if (solid && !solid->control().empty()) os << "  controls=" << solid->control();
         os << "\n";
     }
     os << "[Data Blocks] " << dataBlocks_.size() << "\n";
@@ -2102,14 +2407,18 @@ void FemModle::summary(std::ostream& os) const {
                        << filter->type() << "] " << filter->summary() << "\n";
     os << "[Mass Scaling] " << massScalings_.size() << "\n";
     for (const std::unique_ptr<MassScaling>& scaling : massScalings_)
-        if (scaling) os << "   - FIXED MASS SCALING  " << scaling->summary() << "\n";
+        if (scaling) os << "   - " << (scaling->variable() ? "" : "FIXED MASS SCALING  ") << scaling->summary() << "\n";
     os << "[Interactions] " << interactions_.size() << "\n";
     for (const std::unique_ptr<InteractionObject>& inter : interactions_) {
         if (!inter) continue;
         const char* scope = " (model data)";
         if (inter->stepIndex() >= 0) scope = " (step data)";
         os << "   - " << inter->keyword() << "  [" << inter->category() << "]  "
-           << inter->summary() << scope << "\n";
+           << inter->summary() << scope;
+        if (!inter->name().empty()) os << " " << inter->name();
+        if (inter->keyword()=="CONTACT PAIR")
+            for (const auto& row : inter->data()) os << "  " << row;
+        os << "\n";
     }
     os << "[BCs]        " << bcs_.size() << "\n";
     for (const std::unique_ptr<BoundaryCondition>& bc : bcs_)
@@ -2214,7 +2523,19 @@ void FemModle::summary(std::ostream& os) const {
     for (const Step* st : steps_) {
         os << "   - '" << st->name() << "'\n";
         os << "       type: " << st->typeName() << "\n";
-        if (st->type() == Step::Type::ExplicitDynamic)
+        const auto& heat = st->heat();
+        if (heat.explicitTD) {
+            os << "       " << st->analysisKeyword() << ", EXPLICIT  fixed dt=" << heat.fixedDt << "\n";
+            for (const auto& req : st->outputRequests()) {
+                os << "       output " << req.mode;
+                for (const auto& opt : req.options)
+                    if (!opt.second.empty()) os << " " << opt.first << "=" << opt.second;
+                os << "\n";
+            }
+            for (const auto& film : heat.films)
+                os << "       SFILM " << film.surface << " sink=" << film.sink << " h=" << film.coeff << "\n";
+        }
+        if (heat.explicitTD || st->type() == Step::Type::ExplicitDynamic)
             os << "       period: " << st->timePeriod() << "\n";
         const char* nlgeom = "NO";
         if (st->nlgeom()) nlgeom = "YES";

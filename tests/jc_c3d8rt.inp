@@ -1,0 +1,54 @@
+*Heading
+*Physical Constants, absolute zero=-273.15
+JC coupled brick smoke
+*Node,nset=ALL
+1,0.,0.,0.
+2,1.,0.,0.
+3,1.,1.,0.
+4,0.,1.,0.
+5,0.,0.,1.
+6,1.,0.,1.
+7,1.,1.,1.
+8,0.,1.,1.
+*Element,type=C3D8RT,elset=EALL
+1,1,2,3,4,5,6,7,8
+*Solid Section,elset=EALL,material=JC
+,
+*Material,name=JC
+*Density
+2.,
+*Elastic
+200000.,0.3
+*Plastic,hardening=JOHNSON COOK
+100.,50.,0.5,1.,1000.,20.
+*Rate Dependent,type=JOHNSON COOK
+0.05,0.001
+*Conductivity
+1.,
+*Specific Heat
+1.,
+*Inelastic Heat Fraction
+0.6,
+*Initial Conditions,type=TEMPERATURE
+ALL,20.
+*Step,name=LOAD,nlgeom=YES
+*Dynamic Temperature-Displacement,Explicit,Direct User Control
+0.0001,0.001
+*Bulk Viscosity
+0.,0.
+*Boundary,type=VELOCITY
+ALL,2,3,0.
+1,1,1,0.
+4,1,1,0.
+5,1,1,0.
+8,1,1,0.
+2,1,1,1.0
+3,1,1,1.0
+6,1,1,1.0
+7,1,1,1.0
+*Output,field,number interval=10
+*Node Output
+NT,U
+*Element Output
+S,PEEQ,TEMP,HFL
+*End Step

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <optional>
 
+#include "ThermalInput.h"
 #include "ElementDofLayout.h"
 #include "MaterialPointState.h"
 
@@ -20,10 +21,12 @@ struct ContactFace {
     int side = 1;
     double reach = 0.;
     double scale = 0.; // 罚刚度使用的特征长度
+    double rate2 = 0.; // 参考构形的波传播时间倒数平方，供自动切向罚刚度估计
     bool solid = false;
 };
 class Part;
 class FemModle;
+class RigidBody;
 class AdaptiveMesh;
 class Section;
 class Material;
@@ -106,6 +109,7 @@ public:
     const std::array<std::size_t, 4>& childIds() const noexcept { return childIds_; }
     int level() const noexcept { return level_; }
     bool meshActive() const noexcept { return active_; }
+    const RigidBody* rigid() const noexcept { return rigid_; }
     const std::string& type() const { return type_; }
     // 不依赖截面的基础布局；截面相关单元在此返回 nullopt，避免返回不完整布局。
     virtual std::optional<ElementDofLayout> dofLayout() const;
@@ -197,8 +201,19 @@ public:
     virtual ContactFace contactFace(const std::string& label) const;
     // 兼容直接装配入口。各类型的质量算法由 massTerms() 提供。
     virtual void ComputeMass() const;
+    // 仅显式声明热学能力的单元参与热装配。一次返回容量、内热流与稳定步长。
+    // 本次温度试算只更新热力实体的运动学输入，不提交材料历史。
+    virtual void setHeatTrial(double, double) {}
+    virtual bool hasHeat() const { return false; }
+    virtual HeatTerms heatTerms() const;
+    virtual std::array<double,8> heatLoad(const HeatLoad& load) const;
     // 只计算单元贡献，顺序与当前 ElementDofLayout 一致。
     virtual std::vector<double> massTerms() const;
+    // 物理质量由 massTerms() 提供。倍率仅作用于机械装配，不能传给材料或热容量。
+    double massScale() const { return massScale_; }
+    double elementDt() const { return elemDt_; }
+    double coupledDt() const { return heatDt_>0. && heatDt_<elemDt_ ? heatDt_ : elemDt_; }
+    virtual double rawTimeInc(const Step&, const TimeControl&) const;
     virtual double getTimeInc() const;
     // 返回单元目标步长。rawDt 可选，用于记录补偿前的稳定步长估计。
     virtual double getTimeInc(const Step&, const TimeControl&, double* rawDt = nullptr) const {
@@ -212,6 +227,11 @@ public:
 
 private:
     friend class FemModle;
+    friend class MassScaleManager;
+    double massScale_ = 1.; // 相对初始物理质量的绝对倍率
+    double elemDt_ = 0.;    // 当前机械增量，含缩放，不含接触
+    double heatDt_ = 0.;    // 单元导热与对流上限，不参与机械缩放
+    const RigidBody* rigid_ = nullptr; // 模型持有的刚体，普通单元为空
     friend class AdaptiveMesh;
     std::size_t globalElementId_ = 0;
     std::vector<EdgeNeighbor> edgeAdj_; // 共边邻接，每条边两个槽，通过全局编号查找邻居

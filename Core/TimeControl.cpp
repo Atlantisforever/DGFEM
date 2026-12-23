@@ -43,10 +43,20 @@ double TimeControl::nextDt() const {
     return std::min(stable, remaining);
 }
 
-void TimeControl::updateTime() {
+void TimeControl::updateTime(double* carry) {
     const double limit = stepLimit();
     const double increment = nextDt();
-    const double end = increment == limit - time_ ? limit : time_ + increment;
+    double end = limit;
+    if (increment < limit - time_) {
+        // Kahan 累加避免长时程末尾多出极小增量。实际步长仍由相邻时刻之差确定。
+        const double delta = carry ? increment - *carry : increment;
+        end = time_ + delta;
+        if (carry) {
+            if (limit-end <= 2.*std::numeric_limits<double>::epsilon()*std::abs(limit))
+                end = limit;
+            *carry = end==limit ? 0. : (end-time_)-delta;
+        }
+    } else if (carry) *carry = 0.;
     if (!std::isfinite(end) || !(end > time_)) {
         throw std::runtime_error("explicit time increment does not advance time");
     }

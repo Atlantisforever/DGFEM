@@ -17,6 +17,7 @@ std::unique_ptr<MaterialPointState> MaterialPointState::makeTrial() const {
     trial->strain_ = strain_;
     trial->stress_ = stress_;
     trial->history_ = history_;
+    trial->plasticWorkIncrement_ = plasticWorkIncrement_;
     trial->setOwner(element_, localIndex_);
     trial->setMaterial(material_);
     trial->detJ_ = detJ_;
@@ -32,6 +33,7 @@ void MaterialPointState::commitTrial(MaterialPointState& trial) noexcept {
     strain_.swap(trial.strain_);
     stress_.swap(trial.stress_);
     history_.swap(trial.history_);
+    plasticWorkIncrement_ = trial.plasticWorkIncrement_;
     detJ_ = trial.detJ_;
     commitExtra(trial);
 }
@@ -56,6 +58,7 @@ void MaterialPointState::clear() {
     for (double& e : strain_) e = 0.0;
     for (double& s : stress_) s = 0.0;
     for (double& h : history_) h = 0.0;
+    plasticWorkIncrement_ = 0.0;
 }
 
 double MaterialPointState::vonMises() const {

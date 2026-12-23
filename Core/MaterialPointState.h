@@ -45,6 +45,11 @@ public:
     // 派生类标识（供需要时经 dynamic_cast 之外的轻量路径区分状态种类）
     virtual const char* stateKind() const { return "MaterialPointState"; }
     virtual std::optional<double> equivalentPlasticStrain() const { return std::nullopt; }
+    virtual std::optional<double> yieldStress() const { return std::nullopt; }
+    // 已提交增量的单位当前体积塑性耗散功率，尚未乘转热系数。
+    virtual double plasticPower() const { return 0.; }
+    virtual std::optional<double> plasticEnergy() const { return std::nullopt; }
+    virtual std::optional<std::array<double,6>> plasticStrain() const { return std::nullopt; }
 
     // 分配历史变量存储（数量由材料约定）；重复调用按新尺寸清零重建
     void setHistorySize(int n) { history_.assign(n > 0 ? static_cast<size_t>(n) : size_t{0}, 0.0); }
@@ -92,11 +97,14 @@ public:
     double*       history()       { return history_.data(); }
     const double* history() const { return history_.data(); }
     int           historySize() const { return static_cast<int>(history_.size()); }
+    // 本增量单位当前体积的塑性功，随试算状态提交或回滚。
+    double plasticWorkIncrement() const { return plasticWorkIncrement_; }
+    void setPlasticWorkIncrement(double value) { plasticWorkIncrement_ = value; }
 
     // 清空本积分点的应变/应力/历史变量
     void clear();
 
-    double vonMises() const;
+    virtual double vonMises() const;
 
 protected:
     // 有独立成员的派生状态在此复制和提交其附加数据。
@@ -109,6 +117,7 @@ private:
     // 应力分量（本积分点）：Vector 预留 6 个分量位置（kNumStressComps）
     std::vector<double> stress_ = std::vector<double>(kNumStressComps, 0.0);
     std::vector<double> history_;                    // 历史变量（本积分点）
+    double plasticWorkIncrement_ = 0.0; // 仅本次更新产生的单位体积塑性功
 
     // 类间联络。分配积分点时由 Element::allocateIntegrationPoints() 建立。
     Element*        element_  = nullptr;   // 非拥有回指，持有本积分点的单元

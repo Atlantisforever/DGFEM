@@ -19,9 +19,15 @@ public:
     const std::string& elsetName() const override { return elsetName_; }
     const std::string& materialName() const override { return materialName_; }
     double thickness() const override { return thickness_; }
+    bool secondOrder() const override { return second_; }
+    void setOrder(bool second) { second_ = second; }
+    void setControl(std::string name) { control_ = std::move(name); }
+    const std::string& control() const { return control_; }
     void setThickness(double t) { thickness_ = t; }
 
 private:
+    bool second_ = true; // 一阶取增量末构形，二阶取中点构形
+    std::string control_; // *SECTION CONTROLS 名称，随实例截面深拷贝
     std::string elsetName_;
     std::string materialName_;
     double thickness_ = 1.0;

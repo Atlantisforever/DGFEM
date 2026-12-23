@@ -13,6 +13,7 @@
 #include "../EngineModle/FEMModel/tool/set/Sets.h"
 #include "Solver.h"
 #include "BulkViscosity.h"
+#include "ThermalInput.h"
 
 #include <memory>
 
@@ -95,6 +96,8 @@ public:
     const SetCollection& sets() const { return sets_; }
 
     // *DYNAMIC, EXPLICIT 的时间参数
+    HeatStep& heat() { return heat_; }
+    const HeatStep& heat() const { return heat_; }
     double timePeriod() const { return timePeriod_; }
     void setTimePeriod(double t) { timePeriod_ = t; }
     double maxTimeIncrement() const { return maxDt_; }
@@ -154,7 +157,7 @@ public:
     void setBulkViscosity(std::unique_ptr<BulkViscosity> viscosity) { bulkViscosity_ = std::move(viscosity); }
     const BulkViscosity* bulkViscosity() const {
         if (bulkViscosity_) return bulkViscosity_.get();
-        if (type_ != Type::ExplicitDynamic) return nullptr;
+        if (type_ != Type::ExplicitDynamic && !heat_.explicitTD) return nullptr;
 
         static constexpr BulkViscosity defaults;
         return &defaults;
@@ -164,6 +167,7 @@ private:
     std::string name_;
     std::string analysisKeyword_;
     Type type_ = Type::Unknown;
+    HeatStep heat_;
     double timePeriod_ = 0.0;
     double maxDt_ = 0.0; // 显式自动增量上限，0 表示由稳定性决定
     bool nlgeom_ = false;

@@ -61,11 +61,13 @@ add_executable(DGFEM
     Core/Step.cpp
     Core/DofManager.cpp
     Core/Material.cpp
+    Core/Heat.cpp
     Core/OutputFilter.cpp
     Core/ButterworthFilter.cpp
     Core/ChebyshevFilter.cpp
     Core/OutputOperatorFilter.cpp
     Core/MassScaling.cpp
+    Core/MassScaleManager.cpp
     Core/FixedMassScaling.cpp
     Core/BulkViscosity.cpp
     EngineModle/FEMModel/Interaction/InteractionObjects.cpp
@@ -73,7 +75,9 @@ add_executable(DGFEM
     Core/Reader_KeyFile.cpp
     EngineModle/FEMModel/Materials/MaterialType/ElasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialFactory.cpp
-    EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp    EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/PlasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/ThermoViscoplasticMaterial.cpp
+    EngineModle/FEMModel/Materials/MaterialType/HyperelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/HenckyHyperelasticMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/NeoHookeanMaterial.cpp
     EngineModle/FEMModel/Materials/MaterialType/MooneyRivlinMaterial.cpp
@@ -170,6 +174,8 @@ add_executable(DGFEM
     "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D6.cpp"
     "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8.cpp"
     "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8R.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D8RT.cpp"
+    "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D4T.cpp"
     "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20.cpp"
     "EngineModle/FEMModel/Element/Continuum/Solid/3D/C3D20R.cpp"
     "EngineModle/FEMModel/Element/Structural/Shell/S8R.cpp"
@@ -187,7 +193,6 @@ add_executable(DGFEM
     Solvers/Static/StaticSolver.cpp
     Solvers/Generic/GenericSolver.cpp
     Solvers/Buckle/BuckleSolver.cpp
-    Solvers/SteadyStateDynamics/SteadyStateDynamicsSolver.cpp
     Solvers/Visco/ViscoSolver.cpp
     Solvers/Soils/SoilsSolver.cpp
     Solvers/Electromagnetic/ElectromagneticSolver.cpp
@@ -196,9 +201,12 @@ add_executable(DGFEM
     Solvers/HeatTransfer/HeatTransferSolver.cpp
     Solvers/Frequency/FrequencySolver.cpp
     Solvers/CoupledTemperatureDisplacement/CoupledTemperatureDisplacementSolver.cpp
+    Solvers/SysWeld/SysWeldSolver.cpp
+    Solvers/SysWeld/SteadyStateDynamicsSolver.cpp
     Solvers/CoupledThermalElectrical/CoupledThermalElectricalSolver.cpp
     Solvers/SolverFactory.cpp
     Reader/Abaqus_Reader.cpp
+    Reader/SysWeld_Reader.cpp
     Reader/Reader.cpp
     EngineModle/FEMModel/FemModle.cpp
     EngineModle/FEMModel/AdaptiveMesh/AdaptiveMesh.cpp
@@ -248,6 +256,23 @@ if(DGFEM_BUILD_NODAL_THICKNESS_TESTS)
     )
     target_include_directories(DGFEMNodalThicknessTests PRIVATE ${DGFEM_INCLUDE_DIRS})
     add_test(NAME DGFEM.NodalThickness COMMAND DGFEMNodalThicknessTests)
+endif()
+
+option(DGFEM_BUILD_THERMAL_TESTS "Build thermal solid verification driver" OFF)
+if(DGFEM_BUILD_THERMAL_TESTS)
+    get_target_property(DGFEM_HEAT_SOURCES DGFEM SOURCES)
+    list(REMOVE_ITEM DGFEM_HEAT_SOURCES "doing/main.cpp")
+    get_target_property(DGFEM_HEAT_INCLUDE DGFEM INCLUDE_DIRECTORIES)
+    # 测试驱动共用生产代码，避免重复编译整个单元库。
+    add_library(DGFEMHeatCore OBJECT ${DGFEM_HEAT_SOURCES})
+    target_include_directories(DGFEMHeatCore PUBLIC ${DGFEM_HEAT_INCLUDE})
+    add_executable(DGFEMThermalTests tests/ThermalSolids.cpp)
+    add_executable(DGFEMCoupledTests tests/CoupledSolids.cpp)
+    add_executable(DGFEMJohnsonCookReport tests/JohnsonCookReport.cpp)
+    add_executable(DGFEMRigidTests tests/RigidSolids.cpp)
+    foreach(driver DGFEMThermalTests DGFEMCoupledTests DGFEMJohnsonCookReport DGFEMRigidTests)
+        target_link_libraries(${driver} PRIVATE DGFEMHeatCore)
+    endforeach()
 endif()
 
 option(DGFEM_BUILD_DOF_LAYOUT_TESTS

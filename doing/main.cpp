@@ -4,14 +4,16 @@
 // Pipeline (model and DOF preparation):
 //   1. Print the startup banner
 //   2. Get the inp file path (command line or interactive prompt)
-//   3. Load the Abaqus keyword (.inp) file into a FemModle (reader + factory)
+//   3. Load an Abaqus model or inspect SYSWELD mesh geometry
 //   4. Print the model summary (what has been parsed and assembled)
 //   5. Write the initial mesh as a VTK file (gated by one control variable)
 //   6. Prepare DOFs through the model's run entry point
 //
 // Command line:
-//   DGFEM <file.inp> [-novtk | -vtk] [-hg-relax] [-s4r-so3-edge] [-s4r-curvature]
-//     argv[1] = input Abaqus keyword file
+//   DGFEM <file.inp> [-novtk | -vtk] [-sysweld] [-hg-relax] [-s4r-so3-edge] [-s4r-curvature]
+//   DGFEM <file.inp|file.asc|file.dat> --mesh-only  (summary + initial VTK, no solve)
+//   DGFEM <file.asc|file.dat> [-vtk]   (SYSWELD mesh only)
+//     argv[1] = input file
 //     argv[2] = optional VTK switch; -vtk enables output, -novtk disables it
 //   When argv[1] is absent, the input path is requested from the console.
 //
@@ -30,6 +32,9 @@
 #include <string>
 
 #include "../EngineModle/FEMModel/FemModle.h"
+#include "../Solvers/SolverFactory.h"
+#include "../Reader/SysWeld_Reader.h"
+#include <cctype>
 #include "../EngineModle/FEMModel/Element/Structural/Shell/S4R.h"
 
 #ifdef _WIN32
@@ -110,6 +115,7 @@ int main(int argc, char** argv) {
     // FIELD requests enable result frames by default. -vtk also writes the
     // initial verification mesh, and -novtk disables both kinds of VTK files.
     bool writeVtk = false;
+    bool exportMeshOnly = false;
     bool resultVtk = true;
     std::string inpPath;
     std::string vtkArg ;
@@ -120,10 +126,19 @@ int main(int argc, char** argv) {
     }
 
     bool relaxHg = false;
+    bool sysWeld = false;
     bool curvRate = false; // 固定网格 S4R 曲率增量对照
     bool edgeSO3 = false; // 仅切换 S4R 边中点插值，与沙漏算法独立
     for (int i=2; i<argc; ++i) {
         vtkArg = argv[i];
+        if (vtkArg == "--mesh-only") {
+            exportMeshOnly = true;
+            continue;
+        }
+        if (vtkArg == "-sysweld" || vtkArg == "--sysweld") {
+            sysWeld = true;
+            continue;
+        }
         if (vtkArg == "-s4r-curvature") {
             curvRate = true;
             continue;
@@ -141,7 +156,7 @@ int main(int argc, char** argv) {
         } else if (vtkArg == "-novtk" || vtkArg == "--no-vtk") {
             resultVtk = false;
         } else {
-            std::cerr << "Unknown option: " << vtkArg << " (use -vtk, -novtk, -hg-relax -s4r-so3-edge or -s4r-curvature)\n";
+            std::cerr << "Unknown option: " << vtkArg << " (use --mesh-only, -vtk, -novtk, -sysweld, -hg-relax, -s4r-so3-edge or -s4r-curvature)\n";
             return 2;
         }
     }
@@ -174,11 +189,22 @@ int main(int argc, char** argv) {
         return 4;
     }
 
-    // ---- Step 3: load the Abaqus keyword file into the model -----------------
-    // The reader (inheritance chain: Reader -> Reader_KeyFile -> Abaqus_Reader)
-    // parses the keywords and fills the FemModle through the factories.
+    // ---- Step 3: load and finalize the model --------------------------------
+    auto ext = std::filesystem::path(inpPath).extension().string();
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const bool weldInput = ext == ".asc" || ext == ".dat";
+    const bool meshOnly = exportMeshOnly || weldInput;
+    if (exportMeshOnly && !resultVtk) {
+        std::cerr << "--mesh-only cannot be combined with -novtk\n";
+        return 2;
+    }
+    if (meshOnly && (sysWeld || relaxHg || edgeSO3 || curvRate)) {
+        std::cerr << "Mesh inspection cannot be combined with solver options\n";
+        return 2;
+    }
     DGFEM::FemModle model;
-    if (!model.loadFromInp(inpPath)) {
+    DGFEM::SysWeld_Reader weldReader;
+    if (!(weldInput ? model.loadModel(inpPath, weldReader) : model.loadFromInp(inpPath))) {
         std::cerr << "[main] failed to read input file: " << inpPath << "\n";
         return 1;
     }
@@ -219,7 +245,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path vtkDir = inp.parent_path();
     model.output().setOutputDir(vtkDir.string());
     model.output().enableFrames(resultVtk);
-    if (writeVtk) {
+    if (exportMeshOnly || writeVtk) {
 
         const std::string vtkName = inp.stem().string() + "_initial.vtk";
         // Keep the verification file beside the input deck so that the INP
@@ -236,7 +262,9 @@ int main(int argc, char** argv) {
     }
 
     // ---- Step 6: enter the model's run entry point ---------------------------
+    if (meshOnly) return 0;
     try {
+        if (sysWeld) DGFEM::bindSysWeldSolvers(model);
         model.run();
     } catch (const std::exception& error) {
         std::cerr << "[main] model run failed: " << error.what() << "\n";

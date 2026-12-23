@@ -331,6 +331,58 @@ void testThermalShellDofLayouts() {
             "thermal shell local location-vector sizes are incorrect");
 }
 
+// 同一节点集跨越平面、空间、壳、梁和热力实体。绑定前后均不应新增自由度。
+void testSupports(const std::filesystem::path& deck) {
+    {
+        std::ofstream out(deck);
+        out << "*NODE\n";
+        for (int i=1; i<=32; ++i) out << i << ", " << i << ", 0., 0.\n";
+        out << "*ELEMENT, TYPE=CPS4\n1,1,2,3,4\n"
+               "*ELEMENT, TYPE=B21\n2,5,6\n"
+               "*ELEMENT, TYPE=B31\n3,7,8\n"
+               "*ELEMENT, TYPE=S4R\n4,9,10,11,12\n"
+               "*ELEMENT, TYPE=C3D8R\n5,13,14,15,16,17,18,19,20\n"
+               "*ELEMENT, TYPE=C3D8RT\n6,21,22,23,24,25,26,27,28\n"
+               "*ELEMENT, TYPE=C3D4T\n7,29,30,31,32\n"
+               "*NSET,NSET=ENDS\n1,5,7,9,13,21,29\n"
+               "*BOUNDARY\nENDS, ENCASTRE\n"
+               "*STEP,NAME=CLAMP\n*DYNAMIC,EXPLICIT\n,1.\n*END STEP\n"
+               "*STEP,NAME=PIN\n*DYNAMIC,EXPLICIT\n,1.\n"
+               "*BOUNDARY,OP=NEW\nENDS, PINNED\n"
+               "*BOUNDARY,OP=NEW,TYPE=VELOCITY\n8,5,,105.\n*END STEP\n"
+               "*STEP,NAME=KEEP\n*DYNAMIC,EXPLICIT\n,1.\n"
+               "*BOUNDARY\n8,6\n*END STEP\n"
+               "*STEP,NAME=RESET\n*DYNAMIC,EXPLICIT\n,1.\n"
+               "*BOUNDARY,OP=NEW\n1,2\n*END STEP\n";
+        require(out.good(), "failed to write mixed boundary deck");
+    }
+    FemModle model;
+    require(model.loadFromInp(deck.string()), "mixed boundary deck failed");
+    model.buildDofManager();
+    const auto& steps = model.steps();
+    require(steps.size()==4, "incorrect step count");
+    const auto clamp = model.nodeBCs(*steps[0]);
+    const auto pin = model.nodeBCs(*steps[1]);
+    const auto keep = model.nodeBCs(*steps[2]);
+    const auto reset = model.nodeBCs(*steps[3]);
+    for (int id : {1,5,7,9,13,21,29}) {
+        const Node& n = node(model,id);
+        for (int c=0; c<Node::kMaxDof; ++c) {
+            const int eq = n.solveDof(c);
+            if (eq<=0) continue;
+            require(bool(clamp.at(eq-1))==(c<6), "incorrect ENCASTRE component");
+            require(bool(pin.at(eq-1))==(c<3), "incorrect PINNED component");
+            require(keep.at(eq-1)==pin.at(eq-1), "lost propagated support");
+            require(bool(reset.at(eq-1))==(id==1 && c==1), "OP=NEW retained a support");
+        }
+    }
+    const int ry = node(model,8).solveDof(4)-1;
+    const int rz = node(model,8).solveDof(5)-1;
+    require(keep.at(ry) && keep.at(ry)->isVelocity() && keep.at(ry)->value()==105.,
+            "missing inherited velocity");
+    require(!pin.at(rz) && keep.at(rz) && !reset.at(ry), "incorrect single-component binding");
+}
+
 void testInpRunPath() {
     namespace fs = std::filesystem;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -389,6 +441,33 @@ void testInpRunPath() {
         require(model.dofManager().locationVector(element(model, 1)).size() == 4 &&
                 model.dofManager().locationVector(element(model, 2)).size() == 36,
                 "INP thermal-shell local location vectors have incorrect sizes");
+        testSupports(directory / "supports.inp");
+
+        // 只初始化下一步。STEP TIME 应停在定义步终点，TOTAL TIME 按总时间继续。
+        const auto path = directory / "inherit.inp";
+        {
+            std::ofstream out(path);
+            out << "*NODE\n1,0.,0.,0.\n2,1.,0.,0.\n"
+                   "*ELEMENT,TYPE=B31\n1,1,2\n"
+                   "*AMPLITUDE,NAME=LOCAL\n0.,0.,1.,1.\n"
+                   "*AMPLITUDE,NAME=GLOBAL,TIME=TOTAL TIME\n0.,0.,2.,2.\n"
+                   "*STEP,NAME=FIRST\n*DYNAMIC,EXPLICIT\n,1.\n"
+                   "*BOUNDARY,TYPE=VELOCITY,AMPLITUDE=LOCAL\n1,1,1,2.\n"
+                   "*BOUNDARY,TYPE=VELOCITY,AMPLITUDE=GLOBAL\n2,1,1,2.\n*END STEP\n"
+                   "*STEP,NAME=NEXT\n*DYNAMIC,EXPLICIT\n,1.\n*END STEP\n";
+        }
+        TimeControl clock;
+        FemModle next;
+        require(next.loadFromInp(path.string()), "amplitude inheritance input failed");
+        next.buildDofManager();
+        Step& step = *next.steps().at(1);
+        clock.beginStep(1.,1.);
+        step.setTimeControl(&clock);
+        next.initModelState(step);
+        const auto* local = next.nodeBC(node(next,1).solveDof(0)-1);
+        const auto* total = next.nodeBC(node(next,2).solveDof(0)-1);
+        require(local && next.bcValue(*local,0.5,clock)==2., "inherited step amplitude restarted");
+        require(total && next.bcValue(*total,0.5,clock)==3., "total time amplitude stopped");
     } catch (...) {
         std::error_code ignored;
         fs::remove_all(directory, ignored);

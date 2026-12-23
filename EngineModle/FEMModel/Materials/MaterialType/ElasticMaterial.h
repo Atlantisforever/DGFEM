@@ -15,6 +15,7 @@ public:
 
     std::string kind() const override { return "ELASTIC (ISOTROPIC)"; }
     bool supportsPlaneStress() const override { return true; }
+    bool thermalSolid() const override { return true; }
     bool supportsSolidStress() const override { return true; }
     void updateMatPointSolid(const MaterialPointKinematics& kin, MaterialPointState& trial) const override;
     std::array<double, 3> updateMatPointShell(const MaterialPointKinematics& kin,

@@ -12,6 +12,7 @@ class Element;
 class Part;
 class DofManager;
 class FemModle;
+class RigidBody;
 class AdaptiveMesh;
 
 // 节点：自持数值 + 拓扑指针的实体对象
@@ -87,6 +88,8 @@ public:
     const Origin& origin() const noexcept { return origin_; }
     bool hanging() const noexcept { return hanging_; }
     bool meshActive() const noexcept { return active_; }
+    const RigidBody* rigid() const noexcept { return rigid_; }
+    bool rigidRef() const noexcept { return isRef_; }
 
     // 稳定全局编号首次分配后保留，-1 表示该分量从未编号。
     int globalDof(int localDof) const {
@@ -167,6 +170,10 @@ public:
     void    setAngAccel(int c, double v) { angAccelRef(c) = v; }
 
     // ---- 通用节点自由度值访问（内部槽位 0..kMaxDof-1）----
+    // 温度仅由自由度 11 保存。初温用于参考构形的密度，推进温度不改变它。
+    double temp() const { return dof(kDofTemperature); }
+    double initTemp() const { return initTemp_; }
+    void setInitTemp(double t) { initTemp_ = t; setDof(kDofTemperature, t); }
     double  dof(int i) const { return disp_[static_cast<size_t>(i)]; }
     double& dofRef(int i)    { return disp_[static_cast<size_t>(i)]; }
     void    setDof(int i, double v) { dofRef(i) = v; }
@@ -225,9 +232,14 @@ public:
 
 private:
     using Mass = std::array<double, kNDof>;
-    bool activeMechDof(int i) const noexcept { return i >= 0 && i < kNDof && (activeDofs_[i] || (active_ && hanging_)); }
+    bool activeMechDof(int i) const noexcept {
+        return i>=0 && i<kNDof && (activeDofs_[i] || (active_ && hanging_) ||
+            (active_ && rigid_ && !isRef_ && i<kNDofTrans));
+    }
     friend class DofManager;
     friend class FemModle;
+    const RigidBody* rigid_ = nullptr; // 仅约束机械运动，热自由度仍然独立
+    bool isRef_ = false; // 参考点由刚体方程求加速度
     // 同一校验可用于正式质量和候选装配缓冲区。
     void sumMass(Mass& mass, int comp, double val) const;
     friend class Part;
@@ -246,6 +258,7 @@ private:
     int externalId_ = 0;
     Origin origin_{};       // 原始节点的来源保持全 0
     bool hanging_ = false; // 活动共边中点，受主节点控制，不独立推进
+    double initTemp_ = 0.; // 初始温度
     bool active_ = false;   // 网格激活状态，建立自适应拓扑后按有效连接判定
 
     // 类间联络。DofManager 分别登记稳定编号和当前求解槽。

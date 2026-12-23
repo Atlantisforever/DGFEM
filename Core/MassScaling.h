@@ -4,6 +4,7 @@
 #include <utility>
 
 namespace DGFEM {
+class VariableMassScaling;
 
 class MassScaling {
 public:
@@ -14,6 +15,7 @@ public:
     const std::string& elset() const { return elset_; }
     const std::string& type() const { return type_; }
     virtual std::string summary() const = 0;
+    virtual const VariableMassScaling* variable() const { return nullptr; }
 
 protected:
     std::string elset_;

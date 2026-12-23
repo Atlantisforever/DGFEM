@@ -11,5 +11,6 @@
 #include "Generic/GenericSolver.h"
 #include "Buckle/BuckleSolver.h"
 #include "SolverFactory.h"
+#include "SysWeld/SysWeldSolver.h"
 
 

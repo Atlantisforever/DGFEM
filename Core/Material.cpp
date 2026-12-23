@@ -100,15 +100,30 @@ void Material::updateMatPointSolid(const MaterialPointKinematics&, MaterialPoint
     throw std::runtime_error("three-dimensional stress update is unavailable for material '" + name() + "'");
 }
 
-void Material::solidElasticPredictor(const MaterialPointKinematics& kin, MaterialPointState& trial) const {
-    std::array<double, 6> stress, strain;
-    std::array<std::array<double, 3>, 3> rot;
-    double shear, lambda, trace, factor;
+void Material::solidElasticPredictor(const MaterialPointKinematics& kin,
+                                     MaterialPointState& trial) const {
+    solidElasticPredictor(kin,trial,nullptr);
+}
 
-    shear = young() / (2.0 * (1.0 + poisson()));
-    lambda = 2.0 * shear * poisson() / (1.0 - 2.0 * poisson());
-    if (!std::isfinite(shear) || !std::isfinite(lambda) || young() <= 0.0 ||
-        poisson() <= -1.0 || poisson() >= 0.5)
+void Material::solidElasticPredictor(const MaterialPointKinematics& kin, MaterialPointState& trial,
+                                     std::array<double,6>* plasticStrain) const {
+    std::array<double, 6> stress, strain, plastic{};
+    std::array<std::array<double, 3>, 3> rot;
+    double shear, lambda, trace, factor, elasticStrain;
+
+    // 各向同性表使用割线热膨胀系数。区间两端分别求热应变再相减。
+    std::array<double,2> props;
+    double eth, nu;
+    props = kin.coupled ? elasticAt(kin.newTemp) : std::array<double,2>{young(),poisson()};
+    nu = props[1];
+    eth = 0.;
+    if (kin.coupled) {
+        eth = expandAt(kin.newTemp)*(kin.newTemp-heat().zero)
+            - expandAt(kin.oldTemp)*(kin.oldTemp-heat().zero);
+    }
+    shear = props[0]/(2.*(1.+nu));
+    lambda = 2.*shear*nu/(1.-2.*nu);
+    if (!std::isfinite(shear) || !std::isfinite(lambda) || props[0]<=0. || nu<=-1. || nu>=.5)
         throw std::runtime_error("invalid isotropic solid elastic constants");
     for (int c = 0; c < 6; ++c) {
         stress[c] = trial.stress(c);
@@ -117,15 +132,37 @@ void Material::solidElasticPredictor(const MaterialPointKinematics& kin, Materia
     rot = halfSpin(kin);
     stress = rotateSym(stress, rot);
     strain = rotateSym(strain, rot);
-    trace = kin.strainIncrement[0] + kin.strainIncrement[1] + kin.strainIncrement[2];
-    for (int c = 0; c < 6; ++c) {
-        factor = c < 3 ? 1.0 : 0.5;
-        stress[c] += 2.0 * shear * kin.strainIncrement[c] * factor;
-        if (c < 3) stress[c] += lambda * trace;
-        strain[c] += kin.strainIncrement[c] * factor;
+    if (plasticStrain) {
+        for (int c=0; c<6; ++c)
+            plastic[c] = (*plasticStrain)[c] * (c<3 ? 1. : .5);
+        plastic = rotateSym(plastic,rot);
     }
+    trace = 0.;
+    for (int c=0; c<6; ++c) {
+        factor = c<3 ? 1. : .5;
+        const double de = kin.strainIncrement[c]*factor-(c<3 ? eth : 0.);
+        strain[c] += de;
+        if (plasticStrain) {
+            elasticStrain = strain[c]-plastic[c];
+            stress[c] = 2.*shear*elasticStrain;
+            if (c<3) trace += elasticStrain;
+        } else {
+            // 热弹性按当前模量作用于已输运的机械应变。纯力学保留原增量预测。
+            if (kin.coupled) stress[c] = 2.*shear*strain[c];
+            else stress[c] += 2.*shear*de;
+            if (c<3) trace += kin.coupled ? strain[c] : de;
+        }
+    }
+    for (int c=0; c<3; ++c) stress[c] += lambda*trace;
     stress = rotateSym(stress, rot);
     strain = rotateSym(strain, rot);
+    if (plasticStrain) {
+        // The constitutive correction below acts on the end-frame stress, so
+        // carry the plastic tensor through both objective half-spin rotations.
+        plastic = rotateSym(plastic,rot);
+        for (int c=0; c<6; ++c)
+            (*plasticStrain)[c] = plastic[c] * (c<3 ? 1. : 2.);
+    }
     for (int c = 0; c < 6; ++c) {
         if (!std::isfinite(stress[c]) || !std::isfinite(strain[c]))
             throw std::runtime_error("non-finite solid material trial state");

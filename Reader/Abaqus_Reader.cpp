@@ -1,4 +1,5 @@
 #include "Abaqus_Reader.h"
+#include "../EngineModle/FEMModel/Interaction/Contact/GapHeat.h"
 
 #include "../EngineModle/FEMModel/FemModle.h"
 #include "../Core/Part.h"
@@ -10,6 +11,7 @@
 #include "../Core/ChebyshevFilter.h"
 #include "../Core/OutputOperatorFilter.h"
 #include "../Core/FixedMassScaling.h"
+#include "../Core/VariableMassScaling.h"
 #include "../Core/BulkViscosity.h"
 #include "../EngineModle/FEMModel/Interaction/Contact/ContactObjects.h"
 #include "../EngineModle/FEMModel/Interaction/Binding/BindingObjects.h"
@@ -41,6 +43,148 @@ namespace DGFEM {
 namespace {
 bool parseSetId(const std::string& value, int& id);
 bool parseFiniteAbaqusDouble(std::string value, double& result);
+
+double inputValue(const std::string& text) {
+    double value;
+    if (!parseFiniteAbaqusDouble(text, value))
+        throw std::invalid_argument("expected a finite value: " + text);
+    return value;
+}
+
+int inputCount(const std::string& text) {
+    int count;
+    if (!parseSetId(text,count) || count <= 0)
+        throw std::invalid_argument("expected a positive count: " + text);
+    return count;
+}
+
+// 解析和运行时调度分离，读取阶段不改节点质量。
+std::unique_ptr<VariableMassScaling> variableScale(const KeywordRecord& rec) {
+    if (!rec.rawLines.empty()) throw std::invalid_argument("mass scaling takes no data lines");
+    const auto mode = rec.hasOption("TYPE") ? Reader_KeyFile::toUpper(rec.option("TYPE")) : "BELOW MIN";
+    for (const auto& opt : rec.options) {
+        const auto& key = opt.first;
+        if (opt.second.empty()) throw std::invalid_argument("missing value for "+key);
+        if (key=="TYPE" || key=="ELSET" || key=="DT" || key=="NUMBER INTERVAL" || key=="FREQUENCY") continue;
+        if (mode=="ROLLING" && (key=="FEED RATE" || key=="EXTRUDED LENGTH" ||
+            key=="CROSS SECTION" || key=="CROSS SECTION NODES")) continue;
+        throw std::invalid_argument("unsupported variable mass scaling option "+key);
+    }
+    const int parts = rec.hasOption("NUMBER INTERVAL") ? inputCount(rec.option("NUMBER INTERVAL")) : 0;
+    const int freq = rec.hasOption("FREQUENCY") ? inputCount(rec.option("FREQUENCY")) : 0;
+    if (freq && parts) throw std::invalid_argument("FREQUENCY and NUMBER INTERVAL are mutually exclusive");
+    if (!freq && !parts && !rec.options.empty())
+        throw std::invalid_argument("mass scaling requires FREQUENCY or NUMBER INTERVAL");
+    const auto set = rec.option("ELSET");
+    std::unique_ptr<VariableMassScaling> rule;
+    if (rec.options.empty()) {
+        rule = std::make_unique<VariableMassScaling>("","OFF",0,0,0.);
+    } else if (mode=="ROLLING") {
+        const bool full = rec.hasOption("CROSS SECTION NODES");
+        if (full && rec.hasOption("CROSS SECTION"))
+            throw std::invalid_argument("duplicate cross section node count");
+        const int count = inputCount(rec.option(full ? "CROSS SECTION NODES" : "CROSS SECTION"));
+        const double feed = inputValue(rec.option("FEED RATE"));
+        const double len = inputValue(rec.option("EXTRUDED LENGTH"));
+        if (feed<=0. || len<=0.) throw std::invalid_argument("rolling feed and length must be positive");
+        rule = std::make_unique<RollingMassScaling>(set,freq,parts,feed,len,count);
+    } else if (mode=="BELOW MIN") {
+        const double dt = inputValue(rec.option("DT"));
+        if (dt<=0.) throw std::invalid_argument("mass scaling DT must be positive");
+        rule = std::make_unique<VariableMassScaling>(set,mode,freq,parts,dt);
+    } else throw std::invalid_argument("unsupported variable mass scaling type "+mode);
+    return rule;
+}
+
+// 末尾空列允许省略，内部空列不得改变参数位置。
+std::vector<std::string> dataFields(const std::string& line) {
+    auto cols = Reader_KeyFile::splitComma(line);
+    while (!cols.empty() && cols.back().empty()) cols.pop_back();
+    return cols;
+}
+
+template<std::size_t N>
+std::array<double,N> inputRow(const KeywordRecord& rec) {
+    std::array<double,N> row{};
+    if (rec.rawLines.size()!=1) throw std::invalid_argument("expected one data row");
+    const auto cols = dataFields(rec.rawLines.front());
+    if (cols.size()!=N) throw std::invalid_argument("wrong parameter count");
+    for (std::size_t i=0; i<N; ++i) row[i] = inputValue(cols[i]);
+    return row;
+}
+
+void readTable(const KeywordRecord& rec, std::vector<HeatRow>& table) {
+    const bool elastic = rec.name=="ELASTIC";
+    const std::size_t width = elastic ? 2 : 1;
+    if (rec.rawLines.empty() || !table.empty()) throw std::invalid_argument("empty or duplicate table");
+    for (const auto& line : rec.rawLines) {
+        const auto cols = dataFields(line);
+        if (cols.size()<width || cols.size()>width+1) throw std::invalid_argument("invalid table width");
+        HeatRow row{};
+        row.value = inputValue(cols[0]);
+        if (elastic) row.nu = inputValue(cols[1]);
+        if (cols.size()>width) row.temp = inputValue(cols[width]);
+        if ((rec.name!="EXPANSION" && row.value<=0.) || row.nu<=-1. || row.nu>=0.5)
+            throw std::invalid_argument("invalid material property");
+        if (rec.rawLines.size()>1 && (!row.temp || (!table.empty() && *row.temp<=*table.back().temp)))
+            throw std::invalid_argument("expected strictly increasing temperatures");
+        table.push_back(row);
+    }
+}
+
+bool readHeatProp(const KeywordRecord& rec, MaterialDefinition& mat) {
+    auto& h = mat.heat;
+    const auto& key = rec.name;
+    if (key=="CONDUCTIVITY") readTable(rec,h.cond);
+    else if (key=="SPECIFIC HEAT") readTable(rec,h.cp);
+    else if (key=="EXPANSION") {
+        if (Reader_KeyFile::toUpper(rec.option("TYPE","ISO"))!="ISO" &&
+            Reader_KeyFile::toUpper(rec.option("TYPE"))!="ISOTROPIC")
+            throw std::invalid_argument("only isotropic thermal expansion is supported");
+        h.zero = inputValue(rec.option("ZERO","0."));
+        readTable(rec,h.alpha);
+    }
+    else if (key=="ELASTIC" || key=="DENSITY") {
+        const bool elastic = key=="ELASTIC";
+        if (elastic && Reader_KeyFile::toUpper(rec.option("TYPE","ISO"))!="ISO" &&
+            Reader_KeyFile::toUpper(rec.option("TYPE"))!="ISOTROPIC") return false;
+        if (rec.rawLines.size()==1 && dataFields(rec.rawLines.front()).size()<=(elastic?2u:1u))
+            return false; // 常量走原有力学读取路径
+        if (elastic) {
+            readTable(rec,h.elastic);
+            const auto& row = h.elastic.front();
+            mat.elastic = std::array<double,2>{row.value,row.nu};
+        } else {
+            readTable(rec,h.rho);
+            mat.density = h.rho.front().value;
+        }
+    } else if (key=="PLASTIC" && h.hardJC) {
+        throw std::invalid_argument("duplicate plastic law after Johnson-Cook");
+    } else if (key=="PLASTIC" && Reader_KeyFile::toUpper(rec.option("HARDENING"))=="JOHNSON COOK") {
+        if (mat.plastic) throw std::invalid_argument("duplicate plastic law");
+        h.hardJC = inputRow<6>(rec);
+        if ((*h.hardJC)[4]<=(*h.hardJC)[5])
+            throw std::invalid_argument("melting temperature must exceed transition temperature");
+        mat.plastic = true;
+    } else if (key=="RATE DEPENDENT" && Reader_KeyFile::toUpper(rec.option("TYPE"))=="JOHNSON COOK") {
+        if (h.rateJC) throw std::invalid_argument("duplicate Johnson-Cook rate law");
+        h.rateJC = inputRow<2>(rec);
+        if ((*h.rateJC)[0]<0. || (*h.rateJC)[1]<=0.)
+            throw std::invalid_argument("invalid Johnson-Cook rate parameters");
+    } else if (key=="INELASTIC HEAT FRACTION") {
+        if (h.inelasticHeatFraction)
+            throw std::invalid_argument("duplicate inelastic heat fraction");
+        // 仅在写出关键字但省略系数时采用 0.9。
+        const bool empty = rec.rawLines.empty() ||
+            (rec.rawLines.size()==1 && dataFields(rec.rawLines.front()).empty());
+        const double frac = empty ? .9 : inputRow<1>(rec)[0];
+        if (frac<0. || frac>1.)
+            throw std::invalid_argument("inelastic heat fraction must be between zero and one");
+        h.inelasticHeatFraction = frac;
+    } else return false;
+    mat.inputKeywords.push_back({key,rec.options,rec.rawLines});
+    return true;
+}
 
 bool validateGeometryBlocks(const std::vector<KeywordRecord>& records, bool& hasAssembly) {
     enum class Block { Model, Part, Assembly, Instance };
@@ -87,7 +231,7 @@ bool validateGeometryBlocks(const std::vector<KeywordRecord>& records, bool& has
 Abaqus_Reader::~Abaqus_Reader() = default;
 
 bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
-    firstElementLogEmitted_ = false;
+    std::cout << "[DGFEM] Reader=Abaqus_Reader input=" << path << '\n';
     std::ifstream in(path);
     if (!in) {
         std::cerr << "[Abaqus_Reader] cannot open file: " << path << "\n";
@@ -108,7 +252,23 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         const std::string t = trim(line);
         if (t.empty() || isCommentLine(t)) continue;
         if (isKeywordLine(t)) {
-            KeywordRecord rec = parseKeywordLine(t);
+            // Abaqus 关键字行以逗号结束时，下一行仍属参数，不能当作数据行。
+            std::string header = t;
+            while (header.back() == ',') {
+                if (!std::getline(in, line)) {
+                    std::cerr << "Incomplete keyword continuation at line " << lineNumber << '\n';
+                    return false;
+                }
+                ++lineNumber;
+                const auto next = trim(line);
+                if (next.empty() || isCommentLine(next)) continue;
+                if (isKeywordLine(next)) {
+                    std::cerr << "Missing keyword continuation before line " << lineNumber << '\n';
+                    return false;
+                }
+                header += next;
+            }
+            KeywordRecord rec = parseKeywordLine(header);
             // 给定加速度需要独立的时间积分，遇到此输入时中止模型读取。
             if (rec.name == "BOUNDARY" && toUpper(rec.option("TYPE")) == "ACCELERATION") {
                 std::cerr << "[Abaqus_Reader] ERROR: *BOUNDARY, TYPE=ACCELERATION is not supported"
@@ -140,6 +300,21 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
 
     // 第二遍：按 Abaqus 出现顺序处理
     Context ctx;
+    // 材料表通常位于分析步之前。
+    for (const auto& item : records)
+        if (item.name=="DYNAMIC TEMPERATURE-DISPLACEMENT") ctx.coupled = true;
+    // 控制块可在截面之后定义。热力显式默认一阶，原有纯力学设置不变。
+    if (ctx.coupled) {
+        for (const auto& item : records) {
+            if (item.name!="SECTION CONTROLS") continue;
+            const auto order = toUpper(item.option("SECOND ORDER ACCURACY","NO"));
+            if (order!="YES" && order!="NO") {
+                std::cerr << "invalid SECOND ORDER ACCURACY\n";
+                return false;
+            }
+            if (order=="YES") ctx.orderTwo.insert(labelKey(item.option("NAME")));
+        }
+    }
     if (!validateGeometryBlocks(records, ctx.hasAssembly)) return false;
     for (const auto& rec : records) {
         // 一个异常关键字不能中断整个文件的模型构造。保留关键字上下文，
@@ -150,7 +325,7 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
         } catch (const std::exception& ex) {
             std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
                       << " failed: " << ex.what() << "\n";
-            if (rec.name == "DGFEM ADAPTIVITY") return false;
+            if (ctx.coupled || rec.name == "DGFEM ADAPTIVITY" || rec.name == "DGFEM WELD SOURCE") return false;
             recordUnknown(rec);
         } catch (...) {
             std::cerr << "[Abaqus_Reader] ERROR: keyword *" << rec.name
@@ -194,8 +369,183 @@ bool Abaqus_Reader::read(const std::string& path, FemModle& model) {
     return true;
 }
 
+bool Abaqus_Reader::readHeat(const KeywordRecord& rec, FemModle& model, Context& ctx) {
+    const auto& k = rec.name;
+    if (k=="DGFEM WELD SOURCE") {
+        if (ctx.currentStepIndex<0 || ctx.awaitingAnalysis || !rec.options.empty() || rec.rawLines.size()!=1)
+            throw std::invalid_argument("DGFEM WELD SOURCE requires one row in a coupled explicit step");
+        auto& heat = getOrCreateCurrentStep(model,ctx).heat();
+        const auto cols = dataFields(rec.rawLines.front());
+        if (!heat.explicitTD || heat.weldSource || cols.size()!=8)
+            throw std::invalid_argument("expected one weld source per step: power,sigma,x0,y0,z0,x1,y1,z1");
+        WeldSource src{inputValue(cols[0]),inputValue(cols[1]),{},{}};
+        if (!(src.power>0. && src.sigma>0.))
+            throw std::invalid_argument("weld power and sigma must be positive");
+        for (int j=0; j<3; ++j) {
+            src.start[j] = inputValue(cols[j+2]);
+            src.end[j] = inputValue(cols[j+5]);
+        }
+        heat.weldSource = src;
+        return true;
+    }
+    if (k=="PHYSICAL CONSTANTS" && rec.hasOption("ABSOLUTE ZERO")) {
+        model.absZero_ = inputValue(rec.option("ABSOLUTE ZERO"));
+        return true;
+    }
+    if (ctx.currentMaterial && readHeatProp(rec,*ctx.currentMaterial)) return true;
+    if (k=="DYNAMIC TEMPERATURE-DISPLACEMENT") {
+        if (!ctx.awaitingAnalysis || ctx.currentStepIndex<0 || !rec.hasOption("EXPLICIT"))
+            throw std::invalid_argument("expected an explicit procedure after *STEP");
+        Step& step = getOrCreateCurrentStep(model,ctx);
+        if (rec.rawLines.size()!=1) throw std::invalid_argument("expected one time control row");
+        const auto cols = dataFields(rec.rawLines.front());
+        if (cols.size()<2) throw std::invalid_argument("missing step period");
+        const double period = inputValue(cols[1]);
+        if (period<=0.) throw std::invalid_argument("invalid step period");
+        step.setType(Step::Type::CoupledTemperatureDisplacement);
+        step.setAnalysisKeyword(k);
+        step.setDefaultNlgeom(true);
+        step.setTimePeriod(period);
+        step.heat().explicitTD = true;
+        const bool direct = rec.hasOption("DIRECT USER CONTROL");
+        if (rec.options.size() != 1u + direct + rec.hasOption("ELEMENT BY ELEMENT") ||
+            (direct && rec.hasOption("ELEMENT BY ELEMENT")))
+            throw std::invalid_argument("unsupported coupled increment control");
+        if (direct) {
+            if (cols.size()!=2) throw std::invalid_argument("expected fixed increment and period");
+            step.heat().fixedDt = inputValue(cols[0]);
+            if (step.heat().fixedDt<=0.) throw std::invalid_argument("invalid fixed time increment");
+        } else {
+            if (!cols[0].empty() || cols.size()>4 || (cols.size()>2 && !cols[2].empty()))
+                throw std::invalid_argument("expected , period, , maximum increment");
+            if (cols.size()==4) {
+                const double cap = inputValue(cols[3]);
+                if (cap<=0.) throw std::invalid_argument("invalid maximum time increment");
+                step.setMaxTimeIncrement(cap);
+            }
+        }
+        ctx.awaitingAnalysis = false;
+        return true;
+    }
+    if (k=="INITIAL CONDITIONS" && toUpper(rec.option("TYPE"))=="VELOCITY") {
+        if (rec.rawLines.empty() || ctx.currentStepIndex>=0 || rec.options.size()!=1)
+            throw std::invalid_argument("expected model-level nodal initial velocities");
+        for (const auto& line : rec.rawLines) {
+            const auto cols = dataFields(line);
+            if (cols.size()!=3 || cols[0].empty() || inputCount(cols[1])>Node::kNDof)
+                throw std::invalid_argument("expected node or set, mechanical DOF, velocity");
+            inputValue(cols[2]);
+        }
+        model.addDataBlock(std::make_unique<ControlBlock>(k,rec.rawLines,rec.options,-1));
+        return true;
+    }
+    if (k=="INITIAL CONDITIONS" && toUpper(rec.option("TYPE"))=="TEMPERATURE") {
+        if (rec.rawLines.empty()) throw std::invalid_argument("missing temperature data");
+        for (const auto& line : rec.rawLines) {
+            const auto cols = dataFields(line);
+            if (cols.size()!=2 || cols[0].empty()) throw std::invalid_argument("expected target, temperature");
+            model.initTemp_.emplace_back(cols[0],inputValue(cols[1]));
+        }
+        return true;
+    }
+    if (k=="DGFEM THERMOELASTIC") {
+        if (ctx.currentStepIndex<0 || !rec.rawLines.empty() || rec.options.size()!=1 ||
+            toUpper(rec.option("REVERSIBLE"))!="YES")
+            throw std::invalid_argument("expected step option *DGFEM THERMOELASTIC, REVERSIBLE=YES");
+        getOrCreateCurrentStep(model,ctx).heat().reversible = true;
+        return true;
+    }
+    if (k=="DFLUX") {
+        const auto op = rec.hasOption("OP") ? toUpper(rec.option("OP")) : "MOD";
+        if (ctx.currentStepIndex<0 || rec.options.size() != (rec.hasOption("OP") ? 1u : 0u) ||
+            (op!="MOD" && op!="NEW") || (rec.rawLines.empty() && op!="NEW"))
+            throw std::invalid_argument("expected step *DFLUX with OP=MOD or NEW");
+        auto& heat = getOrCreateCurrentStep(model,ctx).heat();
+        if (heat.fluxNew && *heat.fluxNew != (op=="NEW"))
+            throw std::invalid_argument("inconsistent DFLUX OP in one step");
+        heat.fluxNew = op=="NEW";
+        for (const auto& line : rec.rawLines) {
+            const auto cols = dataFields(line);
+            if (cols.size()!=3 || cols[0].empty()) throw std::invalid_argument("invalid DFLUX row");
+            const auto face = toUpper(cols[1]);
+            if (face!="BF" && (face.size()!=2 || face[0]!='S' || face[1]<'1' || face[1]>'6'))
+                throw std::invalid_argument("expected BF or S1..S6");
+            heat.sources.push_back({cols[0],face,inputValue(cols[2])});
+        }
+        return true;
+    }
+    if (k=="SFILM" || k=="VARIABLE MASS SCALING") {
+        if (ctx.currentStepIndex<0) throw std::invalid_argument("missing step");
+        auto& heat = getOrCreateCurrentStep(model,ctx).heat();
+        if (k=="SFILM") {
+            const auto op = rec.hasOption("OP") ? toUpper(rec.option("OP")) : "MOD";
+            const auto mode = rec.hasOption("TRANSITION") ? toUpper(rec.option("TRANSITION")) : "TOUCHING";
+            for (const auto& opt : rec.options) {
+                const auto& key = opt.first;
+                if (key!="OP" && key!="TRANSITION" && key!="SINK AMPLITUDE" && key!="FILM AMPLITUDE")
+                    throw std::invalid_argument("unsupported SFILM option "+key);
+                if (opt.second.empty()) throw std::invalid_argument("missing SFILM option value");
+            }
+            if ((op!="NEW" && op!="MOD") || (rec.rawLines.empty() && op!="NEW") ||
+                (heat.filmNew && *heat.filmNew!=(op=="NEW")))
+                throw std::invalid_argument("expected consistent SFILM OP=MOD or NEW and film data");
+            if (mode!="TOUCHING" && mode!="NONE")
+                throw std::invalid_argument("expected SFILM TRANSITION=TOUCHING or NONE");
+            heat.filmNew = op=="NEW";
+            for (const auto& line : rec.rawLines) {
+                const auto cols = dataFields(line);
+                if (cols.size()!=4 || cols[0].empty() || toUpper(cols[1])!="F")
+                    throw std::invalid_argument("expected surface, F, sink temperature, coefficient");
+                const double h = inputValue(cols[3]);
+                if (h<0.) throw std::invalid_argument("negative SFILM coefficient");
+                heat.films.push_back({cols[0],inputValue(cols[2]),h,rec.option("SINK AMPLITUDE"),
+                                      rec.option("FILM AMPLITUDE"),mode=="TOUCHING"});
+            }
+        } else {
+            auto& step = getOrCreateCurrentStep(model,ctx);
+            if (!step.heat().explicitTD) throw std::invalid_argument("expected an explicit thermal step");
+            model.addMassScaling(variableScale(rec));
+            step.addMassScaling(model.massScalings().back().get());
+        }
+        model.addDataBlock(std::make_unique<ControlBlock>(k,rec.rawLines,rec.options,ctx.currentStepIndex));
+        return true;
+    }
+    if (k=="SECTION CONTROLS" || k=="RESTART") {
+        if (k=="SECTION CONTROLS" && rec.option("NAME").empty())
+            throw std::invalid_argument("missing section controls name");
+        model.addDataBlock(std::make_unique<ControlBlock>(k,rec.rawLines,rec.options,ctx.currentStepIndex));
+        return true;
+    }
+    if (k=="GAP HEAT GENERATION") {
+        if (ctx.gapSet) throw std::invalid_argument("duplicate GAP HEAT GENERATION");
+        if (!ctx.inProp || ctx.currentStepIndex>=0 || !rec.options.empty() || rec.rawLines.size()>1)
+            throw std::invalid_argument("expected GAP HEAT GENERATION under SURFACE INTERACTION");
+        ctx.gapSet = true;
+        std::array<double,2> row{1.,.5};
+        if (!rec.rawLines.empty()) {
+            const auto cols = dataFields(rec.rawLines.front());
+            if (cols.size()>2) throw std::invalid_argument("expected heat fraction, secondary share");
+            for (std::size_t i=0; i<cols.size(); ++i)
+                if (!cols[i].empty()) row[i] = inputValue(cols[i]);
+        }
+        if (row[0]<0. || row[1]<0. || row[1]>1.) throw std::invalid_argument("invalid heat partition");
+        auto gap = std::make_unique<GapHeat>(ctx.currentStepIndex,rec.rawLines,row[0],row[1]);
+        gap->setOptions(rec.options);
+        model.addInteraction(std::move(gap));
+        return true;
+    }
+    return false;
+}
+
 void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Context& ctx) {
     const std::string& k = rec.name;
+    if (k=="SURFACE INTERACTION") {
+        ctx.inProp = !rec.option("NAME").empty();
+        ctx.gapSet = false;
+    } else if (k!="FRICTION" && k!="SURFACE BEHAVIOR" && k!="CONTACT DAMPING" &&
+               k!="GAP HEAT GENERATION") {
+        ctx.inProp = ctx.gapSet = false;
+    }
     if (k == "DGFEM ADAPTIVITY") {
         handleAdapt(rec, model, ctx);
         return;
@@ -205,6 +555,9 @@ void Abaqus_Reader::processKeyword(const KeywordRecord& rec, FemModle& model, Co
         if (k == "END INSTANCE") ctx.discardInstance = false;
         return;
     }
+    if (rec.name=="DGFEM WELD SOURCE" && !ctx.coupled)
+        throw std::invalid_argument("DGFEM WELD SOURCE requires a coupled explicit analysis");
+    if (ctx.coupled && readHeat(rec,model,ctx)) return;
     if (ctx.awaitingAnalysis && ctx.currentStepIndex >= 0 &&
         k != "END STEP" && k != "NSET" && k != "ELSET") {
         if (k == "BUCKLE") {
@@ -715,10 +1068,6 @@ void Abaqus_Reader::handleElement(const KeywordRecord& rec, FemModle& model, Con
         ++created;
     }
     if (created > 0) {
-        if (!firstElementLogEmitted_) {
-            std::cout << "[Abaqus_Reader]\n";
-            firstElementLogEmitted_ = true;
-        }
         std::cout << "ELEMENT type=" << type
                   << " created=" << created
                   << (skipped ? " skipped=" + std::to_string(skipped) : "") << "\n";
@@ -1326,8 +1675,11 @@ void Abaqus_Reader::handleSolidSection(const KeywordRecord& rec, FemModle& model
         const auto f = splitComma(rec.rawLines.front());
         if (!f.empty()) parseDouble(f[0], thickness);
     }
-    registerSection(model, ctx, std::make_unique<SolidSection>(
-        rec.option("ELSET"), rec.option("MATERIAL"), thickness));
+    auto solid = std::make_unique<SolidSection>(
+        rec.option("ELSET"), rec.option("MATERIAL"), thickness);
+    solid->setControl(rec.option("CONTROLS"));
+    if (ctx.coupled) solid->setOrder(ctx.orderTwo.count(labelKey(solid->control()))!=0);
+    registerSection(model, ctx, std::move(solid));
 }
 
 void Abaqus_Reader::handleShellSection(const KeywordRecord& rec, FemModle& model, Context& ctx) {
@@ -1714,36 +2066,29 @@ void Abaqus_Reader::handleBoundary(const KeywordRecord& rec, FemModle& model, Co
         };
         std::string asmName, instName, setName;
         const std::string first = toUpper(f.size() > 1 ? f[1] : "");
-        // ENCASTRE / PINNED / FIXED 等全约束缩写
-        if (first == "ENCASTRE" || first == "FIXED") {
-            auto bc = std::make_unique<DisplacementBC>(target, 1, 3, 0.0);
-            qualify(target, asmName, instName, setName); bc->setQualifiedTarget(asmName, instName, setName);
-            bc->setAmplitudeName(ampName);
-            storeBC(model, ctx, std::move(bc));
-            continue;
-        }
-        if (first == "PINNED") {
-            auto bc = std::make_unique<DisplacementBC>(target, 1, 2, 0.0);
-            qualify(target, asmName, instName, setName); bc->setQualifiedTarget(asmName, instName, setName);
-            bc->setAmplitudeName(ampName);
-            storeBC(model, ctx, std::move(bc));
-            continue;
-        }
-        if (f.size() < 3) continue;
-        int d1 = 1, d2 = 1; double value = 0.0;
-        parseInt(f[1], d1); parseInt(f[2], d2);
-        if (f.size() > 3 && !f[3].empty()) parseDouble(f[3], value);
-        if (type == "VELOCITY") {
-            auto bc = std::make_unique<VelocityBC>(target, d1, d2, value);
-            qualify(target, asmName, instName, setName); bc->setQualifiedTarget(asmName, instName, setName);
-            bc->setAmplitudeName(ampName);
-            storeBC(model, ctx, std::move(bc));
+        // 只声明分量范围。每个节点实际约束哪些分量由 nodeBCs 按求解槽判断。
+        std::unique_ptr<BoundaryCondition> bc;
+        if (first == "ENCASTRE" || first == "FIXED" || first == "PINNED") {
+            const int last = first == "PINNED" ? Node::kNDofTrans : Node::kNDof;
+            bc = std::make_unique<DisplacementBC>(target, 1, last, 0.0);
         } else {
-            auto bc = std::make_unique<DisplacementBC>(target, d1, d2, value);
-            qualify(target, asmName, instName, setName); bc->setQualifiedTarget(asmName, instName, setName);
-            bc->setAmplitudeName(ampName);
-            storeBC(model, ctx, std::move(bc));
+            // 省略末分量时只约束首分量，不能把空列误当成 DOF 1。
+            int d1, d2;
+            double value = 0.;
+            if (!parseInt(first, d1)) throw std::invalid_argument("unsupported boundary: " + line);
+            d2 = d1;
+            if (f.size()>2 && !f[2].empty() && !parseInt(f[2], d2))
+                throw std::invalid_argument("invalid boundary range: " + line);
+            if (d1<1 || d2<d1 || d2>Node::kMaxDof)
+                throw std::invalid_argument("invalid boundary range: " + line);
+            if (f.size()>3 && !f[3].empty()) value = inputValue(f[3]);
+            if (type == "VELOCITY") bc = std::make_unique<VelocityBC>(target, d1, d2, value);
+            else bc = std::make_unique<DisplacementBC>(target, d1, d2, value);
         }
+        qualify(target, asmName, instName, setName);
+        bc->setQualifiedTarget(asmName, instName, setName);
+        bc->setAmplitudeName(ampName);
+        storeBC(model, ctx, std::move(bc));
     }
 }
 

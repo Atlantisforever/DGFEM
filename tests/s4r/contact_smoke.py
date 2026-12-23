@@ -40,9 +40,17 @@ def test_cycle(exe):
         assert result.returncode == 0, result.stdout[-1000:]
         _, _, force, *_ = read_frame(folder / "contact_cycle_step2_5.vtk", 8)
         assert abs(sum(v[2] for v in force[4:])-840.) < 1.e-8
+        # Reverse probes are outside the smaller patch. Only the forward half contributes.
+        linear = "LINEAR\n21000.,\n*CONTACT DAMPING, DEFINITION=CRITICAL DAMPING FRACTION\n0.,"
+        for deck, expected in [(source.replace("WEIGHT=0.", "WEIGHT=0.5"), 420.),
+                               (source.replace("HARD", linear), 840.)]:
+            result = run(exe, folder, deck)
+            assert result.returncode == 0, result.stdout[-1000:]
+            _, _, force, *_ = read_frame(folder / "contact_cycle_step1_5.vtk", 8)
+            assert abs(sum(v[2] for v in force[4:])-expected) < 1.e-8
         for old, new, message in [
-            ("WEIGHT=0.", "WEIGHT=0.5", b"WEIGHT=0"),
-            ("PRESSURE-OVERCLOSURE=HARD", "PRESSURE-OVERCLOSURE=LINEAR", b"hard normal"),
+            ("WEIGHT=0.", "WEIGHT=1.1", b"WEIGHT must be in [0,1]"),
+            ("PRESSURE-OVERCLOSURE=HARD", "PRESSURE-OVERCLOSURE=LINEAR", b"HARD or LINEAR"),
             ("CPSET=PAIR\nCFORCE", "CPSET=OTHER\nCFORCE", b"unknown contact output"),
             ("UPPER-1.SHELL, SNEG", "LOWER-1.SHELL, SNEG", b"contact surfaces share nodes"),
         ]:
